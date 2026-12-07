@@ -6,6 +6,29 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7</title>
+      <pubDate>Mon, 07 Dec 2026 20:12:50 GMT</pubDate>
+      <sparkle:version>9</sparkle:version>
+      <sparkle:shortVersionString>2.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Speed slider</h3>
+<ul>
+<li>The speed button in the player now opens a small slider from 1× to 3×. It clicks into place at every half step (1.5×, 2×, 2.5×…), so the common speeds are easy to land on.</li>
+<li>Click the big number to <b>type any speed</b>, from 0.25× all the way up to 100×. Your speed is remembered next time.</li>
+</ul>
+<h3>Save just the pages as a PDF</h3>
+<ul>
+<li>Picked a chapter or two? <b>Save PDF…</b> under <i>Pages to narrate</i> saves only those pages as a new PDF, chapter bookmarks included, without having to narrate them. It&#x27;s also under <i>File ▸ Save Pages as PDF…</i> (⇧⌘S) and in <i>Export</i> while a book is being read.</li>
+</ul>
+<h3>High Quality removed</h3>
+<ul>
+<li>The High Quality voice option is gone: it was slow and didn&#x27;t sound much better. Narrate is about 170 MB smaller, and if you downloaded the High Quality voices, their 6.7 GB is freed automatically.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7/Narrate.zip" type="application/octet-stream" sparkle:edSignature="3Cp9TyiKvPZDvHCoso2XWNRXN3DGXKo5PAGDcYufaKLDYVAquP6Q8clfW+MMfjF7aibPEDSw0jpuiC8qR+9RAQ==" length="133751161" />
+    </item>
+    <item>
       <title>Narrate 2.6</title>
       <pubDate>Wed, 21 Oct 2026 15:26:56 GMT</pubDate>
       <sparkle:version>8</sparkle:version>
