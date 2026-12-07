@@ -6,6 +6,22 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.3</title>
+      <pubDate>Mon, 07 Dec 2026 22:44:29 GMT</pubDate>
+      <sparkle:version>12</sparkle:version>
+      <sparkle:shortVersionString>2.7.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Speed reading</h3>
+<ul>
+<li>A new button next to the speed (⌘R) shows the book one word at a time, in step with the voice.</li>
+<li>Every word is placed so its red focus letter sits in the same spot, so your eyes never have to move. Pair it with 2× or 3× to read far faster than following lines of text.</li>
+<li>The corner shows how many words a minute you&#x27;re reading. Click the word to pause or play; switch back any time and the text is right where the voice is.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.3/Narrate.zip" type="application/octet-stream" sparkle:edSignature="YK6xKmvsdXpyHMgR2uBwABtOxYaw8Xy00spY3JcWlZMbZxC78uHrzJuE7GS5gVBQBvksxn2L1XMFm0twwzPhDQ==" length="133826759" />
+    </item>
+    <item>
       <title>Narrate 2.7.2</title>
       <pubDate>Mon, 07 Dec 2026 22:23:16 GMT</pubDate>
       <sparkle:version>11</sparkle:version>
