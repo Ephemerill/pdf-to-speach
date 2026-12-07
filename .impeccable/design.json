@@ -1,0 +1,1004 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T20:32:08+00:00",
+  "title": "Design System: Narrate",
+  "extensions": {
+    "colorMeta": {
+      "system-blue": {
+        "role": "primary",
+        "displayName": "System Accent Blue",
+        "canonical": "Color.accentColor (NSColor.controlAccentColor; no custom AccentColor asset). Light #007AFF, dark #0A84FF.",
+        "tonalRamp": [
+          "#000235",
+          "#001D63",
+          "#003B95",
+          "#005ACA",
+          "#067CFF",
+          "#51A4FF",
+          "#84CAFF",
+          "#B7F1FF"
+        ]
+      },
+      "on-accent": {
+        "role": "neutral",
+        "displayName": "On Accent White",
+        "canonical": "Color.white (glyphs on the play circle; system text on prominent buttons)"
+      },
+      "window-background": {
+        "role": "neutral",
+        "displayName": "Window Background",
+        "canonical": ".background / NSColor.windowBackgroundColor. Light #ECECEC, dark #1E1E1E (sampled).",
+        "tonalRamp": [
+          "#1E1E1E",
+          "#282828",
+          "#3C3C3C",
+          "#9A9A9A",
+          "#DDDDDD",
+          "#ECECEC"
+        ]
+      },
+      "label": {
+        "role": "neutral",
+        "displayName": "Label",
+        "canonical": "NSColor.labelColor / .primary. Dark: rgba(255,255,255,0.85)."
+      },
+      "secondary-label": {
+        "role": "neutral",
+        "displayName": "Secondary Label",
+        "canonical": "NSColor.secondaryLabelColor / .secondary. Dark: rgba(255,255,255,0.55)."
+      },
+      "tertiary-label": {
+        "role": "neutral",
+        "displayName": "Tertiary Label",
+        "canonical": "NSColor.tertiaryLabelColor / .tertiary. Dark: rgba(255,255,255,0.25)."
+      },
+      "quaternary-label": {
+        "role": "neutral",
+        "displayName": "Quaternary Label",
+        "canonical": ".quaternary. Dark: rgba(255,255,255,0.1)."
+      },
+      "fill-drop": {
+        "role": "neutral",
+        "displayName": "Drop Zone Fill",
+        "canonical": "Color.primary.opacity(0.025); accent 8% while a file is dragged over"
+      },
+      "fill-panel": {
+        "role": "neutral",
+        "displayName": "Panel Fill",
+        "canonical": "Color.primary.opacity(0.04)"
+      },
+      "fill-card": {
+        "role": "neutral",
+        "displayName": "Card Fill",
+        "canonical": "Color.primary.opacity(0.05)"
+      },
+      "fill-hover": {
+        "role": "neutral",
+        "displayName": "Hover Fill",
+        "canonical": "Color.primary.opacity(0.07) (0.06 on the speed button and numeral)"
+      },
+      "stroke-drop": {
+        "role": "neutral",
+        "displayName": "Drop Stroke",
+        "canonical": "Color.primary.opacity(0.16), dashed 6/5, 1.5pt"
+      },
+      "reading-highlight-light": {
+        "role": "tertiary",
+        "displayName": "Spoken Word (Light)",
+        "canonical": "NSColor.systemYellow.withAlphaComponent(0.55)",
+        "tonalRamp": [
+          "#170700",
+          "#362100",
+          "#583D00",
+          "#7C5C00",
+          "#A27D00",
+          "#CA9F00",
+          "#F4C300",
+          "#FFE958"
+        ]
+      },
+      "reading-highlight-dark": {
+        "role": "tertiary",
+        "displayName": "Spoken Word (Dark)",
+        "canonical": "NSColor.systemOrange.withAlphaComponent(0.6)",
+        "tonalRamp": [
+          "#1E0200",
+          "#411800",
+          "#673300",
+          "#8F4F00",
+          "#BA6E00",
+          "#E78E00",
+          "#FFB23F",
+          "#FFDB7D"
+        ]
+      },
+      "status-success": {
+        "role": "tertiary",
+        "displayName": "Status Green",
+        "canonical": "Color.green (system)",
+        "tonalRamp": [
+          "#001300",
+          "#003100",
+          "#005310",
+          "#007727",
+          "#169C3F",
+          "#32C457",
+          "#6FE784",
+          "#A4FFB2"
+        ]
+      },
+      "status-warning": {
+        "role": "tertiary",
+        "displayName": "Status Orange",
+        "canonical": "Color.orange (system)",
+        "tonalRamp": [
+          "#1F0100",
+          "#431500",
+          "#6A3000",
+          "#944C00",
+          "#BF6A00",
+          "#ED8900",
+          "#FFAE46",
+          "#FFD882"
+        ]
+      },
+      "status-error": {
+        "role": "tertiary",
+        "displayName": "Status Red",
+        "canonical": "Color.red (system)",
+        "tonalRamp": [
+          "#2A0000",
+          "#550000",
+          "#840000",
+          "#B51411",
+          "#E93027",
+          "#FF6050",
+          "#FF9381",
+          "#FFC3B1"
+        ]
+      },
+      "page-veil": {
+        "role": "neutral",
+        "displayName": "Page Veil",
+        "canonical": "NSColor.black.withAlphaComponent(0.42); badge black 55%"
+      },
+      "orb-heart": {
+        "role": "tertiary",
+        "displayName": "Heart Orb",
+        "canonical": "oklch(71.8% 0.181 10.0)",
+        "tonalRamp": [
+          "#E63E6D",
+          "#FF6B8A",
+          "#FFB3C1",
+          "#FFF3F5"
+        ]
+      },
+      "orb-bella": {
+        "role": "tertiary",
+        "displayName": "Bella Orb",
+        "canonical": "oklch(67.3% 0.215 336.0)",
+        "tonalRamp": [
+          "#B02A9A",
+          "#E255C7",
+          "#F7A8E5",
+          "#FFF0FB"
+        ]
+      },
+      "orb-nicole": {
+        "role": "tertiary",
+        "displayName": "Nicole Orb",
+        "canonical": "oklch(70.3% 0.164 287.4)",
+        "tonalRamp": [
+          "#6E5BE0",
+          "#9B8CFF",
+          "#CFC7FF",
+          "#F6F4FF"
+        ]
+      },
+      "orb-emma": {
+        "role": "tertiary",
+        "displayName": "Emma Orb",
+        "canonical": "oklch(71.2% 0.109 182.7)",
+        "tonalRamp": [
+          "#1F8C80",
+          "#3FB8A8",
+          "#A8E5DC",
+          "#F0FFFC"
+        ]
+      },
+      "orb-aoede": {
+        "role": "tertiary",
+        "displayName": "Aoede Orb",
+        "canonical": "oklch(68.2% 0.172 252.9)",
+        "tonalRamp": [
+          "#1466E0",
+          "#3D9BFF",
+          "#A9D4FF",
+          "#FFFFFF"
+        ]
+      },
+      "orb-kore": {
+        "role": "tertiary",
+        "displayName": "Kore Orb",
+        "canonical": "oklch(78.3% 0.139 163.8)",
+        "tonalRamp": [
+          "#2AA878",
+          "#4FD4A0",
+          "#B3F0D6",
+          "#F2FFF8"
+        ]
+      },
+      "orb-sarah": {
+        "role": "tertiary",
+        "displayName": "Sarah Orb",
+        "canonical": "oklch(82.1% 0.149 72.1)",
+        "tonalRamp": [
+          "#F08C1A",
+          "#FFB347",
+          "#FFD9A0",
+          "#FFF8EC"
+        ]
+      },
+      "orb-fenrir": {
+        "role": "tertiary",
+        "displayName": "Fenrir Orb",
+        "canonical": "oklch(54.2% 0.255 273.8)",
+        "tonalRamp": [
+          "#2A2AB8",
+          "#4C4CFF",
+          "#9C9CFF",
+          "#EDEDFF"
+        ]
+      },
+      "orb-michael": {
+        "role": "tertiary",
+        "displayName": "Michael Orb",
+        "canonical": "oklch(63.9% 0.108 252.9)",
+        "tonalRamp": [
+          "#365F99",
+          "#5A8FCC",
+          "#A9C8EA",
+          "#F0F5FC"
+        ]
+      },
+      "orb-puck": {
+        "role": "tertiary",
+        "displayName": "Puck Orb",
+        "canonical": "oklch(85.3% 0.201 128.0)",
+        "tonalRamp": [
+          "#78B317",
+          "#A8E63D",
+          "#D5F59A",
+          "#F8FFEB"
+        ]
+      },
+      "orb-isabella": {
+        "role": "tertiary",
+        "displayName": "Isabella Orb",
+        "canonical": "oklch(62.2% 0.170 318.0)",
+        "tonalRamp": [
+          "#7E3A96",
+          "#B060C8",
+          "#DCB0E8",
+          "#FBF0FF"
+        ]
+      },
+      "orb-george": {
+        "role": "tertiary",
+        "displayName": "George Orb",
+        "canonical": "oklch(48.1% 0.118 263.4)",
+        "tonalRamp": [
+          "#1F3670",
+          "#3A5BA0",
+          "#9DB4E0",
+          "#F3EAD3"
+        ]
+      },
+      "orb-fable": {
+        "role": "tertiary",
+        "displayName": "Fable Orb",
+        "canonical": "oklch(75.1% 0.151 60.8)",
+        "tonalRamp": [
+          "#C46A15",
+          "#F2953A",
+          "#FFC98F",
+          "#FFF5E8"
+        ]
+      },
+      "orb-echo": {
+        "role": "tertiary",
+        "displayName": "Echo Orb",
+        "canonical": "oklch(55.8% 0.058 220.8)",
+        "tonalRamp": [
+          "#2C5461",
+          "#4B7C8C",
+          "#98BEC9",
+          "#EAF4F7"
+        ]
+      },
+      "orb-lewis": {
+        "role": "tertiary",
+        "displayName": "Lewis Orb",
+        "canonical": "oklch(58.6% 0.149 34.9)",
+        "tonalRamp": [
+          "#8E3320",
+          "#C4553A",
+          "#E8A08C",
+          "#FBEDE8"
+        ]
+      },
+      "orb-daniel": {
+        "role": "tertiary",
+        "displayName": "Daniel Orb",
+        "canonical": "oklch(42.4% 0.057 263.7)",
+        "tonalRamp": [
+          "#232D45",
+          "#3E4E6E",
+          "#8C9BB8",
+          "#E8ECF3"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Voice Name",
+        "purpose": "The chosen voice's name under the stage orb. One per screen."
+      },
+      "numeral": {
+        "displayName": "Speed Numeral",
+        "purpose": "The playback-speed readout in the speed popover; becomes a type-in field."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": ".title3 semibold: the empty drop zone's single line."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": ".headline: document name, popover and panel headers."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": ".body: default control text; semibold on Generate Audiobook."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": ".callout: chips, document meta, toasts, progress text, picker names."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": ".caption: the save caption, popover explanations, scrubber times."
+      },
+      "reading": {
+        "displayName": "Reading Text",
+        "purpose": "New York (system serif design) for the narrated text only; paragraph spacing 15pt, measure capped at 720pt."
+      }
+    },
+    "shadows": [
+      {
+        "name": "orb-light-spill",
+        "value": "0 calc(size * 0.06) calc(size * 0.16) <orb base> @ 28%  (active: radius size * 0.3, 55%)",
+        "purpose": "The orb lighting the window beneath it; stronger only while its own sample plays."
+      },
+      {
+        "name": "material-fallback",
+        "value": "0 4px 12px rgba(0,0,0,0.12)",
+        "purpose": "glassPanel on macOS 15 (with .regularMaterial and a 10% primary hairline). macOS 26 uses Liquid Glass with no drawn shadow."
+      },
+      {
+        "name": "slider-thumb",
+        "value": "0 1px 2.5px rgba(0,0,0,0.18)",
+        "purpose": "Speed slider thumb at rest."
+      },
+      {
+        "name": "slider-thumb-dragging",
+        "value": "0 2px 5px rgba(0,0,0,0.28)",
+        "purpose": "Speed slider thumb while dragging (thumb grows 20 -> 24pt)."
+      }
+    ],
+    "motion": [
+      {
+        "name": "snappy",
+        "value": "SwiftUI .snappy",
+        "purpose": "Layout changes: document opened/closed, generate -> progress swap, selection meta."
+      },
+      {
+        "name": "voice-change",
+        "value": "SwiftUI .smooth(duration: 0.4)",
+        "purpose": "Swapping the stage orb (opacity + scale 0.92) and name when a voice is chosen."
+      },
+      {
+        "name": "hover",
+        "value": "easeOut 0.15s",
+        "purpose": "Hover capsules, drop-target stroke, picker caption."
+      },
+      {
+        "name": "press",
+        "value": "spring(duration: 0.25, bounce: 0.4)",
+        "purpose": "Stage button press (scale 0.97); slider thumb."
+      },
+      {
+        "name": "orb-speaking",
+        "value": "spring(duration: 0.45, bounce: 0.3)",
+        "purpose": "Orb scales to 1.06 and its glow grows while its own sample plays."
+      },
+      {
+        "name": "orb-level",
+        "value": "easeOut 0.08s",
+        "purpose": "Audio level driving the speaking orb."
+      },
+      {
+        "name": "orb-frame-rate",
+        "value": "60fps frontmost / 15fps background / paused when occluded or Reduce Motion",
+        "purpose": "The orb's own rhythm, throttled for battery."
+      },
+      {
+        "name": "picker-ring",
+        "value": "spring(duration: 0.35, bounce: 0.3), popover closes after 220ms",
+        "purpose": "Selected ring landing in the voice picker."
+      },
+      {
+        "name": "read-along-follow",
+        "value": "ease-out cubic, 0.25-0.5s (longer for long jumps)",
+        "purpose": "Keeping the spoken word about 38% down the reader; resumes 10s after the user scrolls."
+      },
+      {
+        "name": "speed-snap",
+        "value": "spring(duration: 0.35, bounce: 0.3) on click; interactiveSpring(response: 0.16, damping: 0.82) while dragging",
+        "purpose": "Speed slider snapping to 0.5x steps with a haptic tick."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "setup-compact",
+        "value": "window height < 720pt",
+        "purpose": "Stage orb 168 -> 128pt; minimum spacers 24 -> 12pt."
+      },
+      {
+        "name": "setup-default",
+        "value": "560 x 780pt (min 520 x 600)"
+      },
+      {
+        "name": "reader",
+        "value": ">= 1120 x 800pt",
+        "purpose": "Window grows around its centre when the reader opens; text column max 720pt."
+      },
+      {
+        "name": "choose-pages",
+        "value": "1180 x 820pt (min 900 x 560)"
+      }
+    ],
+    "voiceOrbs": [
+      {
+        "voice": "Heart",
+        "id": "af_heart",
+        "deep": "#E63E6D",
+        "base": "#FF6B8A",
+        "light": "#FFB3C1",
+        "cloud": "#FFF3F5",
+        "temperament": "Warm, natural: an easy, unhurried swirl with a steady warm heart.",
+        "style": {
+          "spin": 0.35,
+          "twist": 3.0,
+          "arms": 2,
+          "grain": 1.6,
+          "warp": 0.9,
+          "pulse": 0.6,
+          "glow": 1.0,
+          "flicker": 0.1,
+          "wander": 0.08,
+          "haze": 0,
+          "breathRate": 0.18,
+          "breathDepth": 0.012,
+          "phase": 0.0
+        }
+      },
+      {
+        "voice": "Bella",
+        "id": "af_bella",
+        "deep": "#B02A9A",
+        "base": "#E255C7",
+        "light": "#F7A8E5",
+        "cloud": "#FFF0FB",
+        "temperament": "Bright, expressive: quick, three-armed, sparkling.",
+        "style": {
+          "spin": 0.75,
+          "twist": 4.5,
+          "arms": 3,
+          "grain": 2.3,
+          "warp": 1.3,
+          "pulse": 1.3,
+          "glow": 1.25,
+          "flicker": 0.25,
+          "wander": 0.12,
+          "haze": 0,
+          "breathRate": 0.3,
+          "breathDepth": 0.012,
+          "phase": 0.9
+        }
+      },
+      {
+        "voice": "Nicole",
+        "id": "af_nicole",
+        "deep": "#6E5BE0",
+        "base": "#9B8CFF",
+        "light": "#CFC7FF",
+        "cloud": "#F6F4FF",
+        "temperament": "Soft, intimate: a slow haze with barely any structure.",
+        "style": {
+          "spin": 0.16,
+          "twist": 2.0,
+          "arms": 1,
+          "grain": 1.1,
+          "warp": 0.6,
+          "pulse": 0.35,
+          "glow": 0.85,
+          "flicker": 0.0,
+          "wander": 0.05,
+          "haze": 0.45,
+          "breathRate": 0.1,
+          "breathDepth": 0.018,
+          "phase": 1.8
+        }
+      },
+      {
+        "voice": "Emma",
+        "id": "bf_emma",
+        "deep": "#1F8C80",
+        "base": "#3FB8A8",
+        "light": "#A8E5DC",
+        "cloud": "#F0FFFC",
+        "temperament": "Calm British narrator: turns the other way, composed and even.",
+        "style": {
+          "spin": -0.24,
+          "twist": 2.5,
+          "arms": 2,
+          "grain": 1.4,
+          "warp": 0.7,
+          "pulse": 0.4,
+          "glow": 0.95,
+          "flicker": 0.03,
+          "wander": 0.05,
+          "haze": 0,
+          "breathRate": 0.13,
+          "breathDepth": 0.012,
+          "phase": 2.7
+        }
+      },
+      {
+        "voice": "Aoede",
+        "id": "af_aoede",
+        "deep": "#1466E0",
+        "base": "#3D9BFF",
+        "light": "#A9D4FF",
+        "cloud": "#FFFFFF",
+        "temperament": "Clear and even: many fine, regular arms; clean light.",
+        "style": {
+          "spin": 0.3,
+          "twist": 1.5,
+          "arms": 4,
+          "grain": 1.8,
+          "warp": 0.45,
+          "pulse": 0.5,
+          "glow": 1.1,
+          "flicker": 0.02,
+          "wander": 0.04,
+          "haze": 0,
+          "breathRate": 0.18,
+          "breathDepth": 0.012,
+          "phase": 3.6
+        }
+      },
+      {
+        "voice": "Kore",
+        "id": "af_kore",
+        "deep": "#2AA878",
+        "base": "#4FD4A0",
+        "light": "#B3F0D6",
+        "cloud": "#F2FFF8",
+        "temperament": "Crisp, slightly formal: tight five-armed geometry, little wandering.",
+        "style": {
+          "spin": -0.4,
+          "twist": 1.2,
+          "arms": 5,
+          "grain": 2.6,
+          "warp": 0.35,
+          "pulse": 0.7,
+          "glow": 1.0,
+          "flicker": 0.04,
+          "wander": 0.03,
+          "haze": 0,
+          "breathRate": 0.2,
+          "breathDepth": 0.008,
+          "phase": 4.5
+        }
+      },
+      {
+        "voice": "Sarah",
+        "id": "af_sarah",
+        "deep": "#F08C1A",
+        "base": "#FFB347",
+        "light": "#FFD9A0",
+        "cloud": "#FFF8EC",
+        "temperament": "Friendly and light: bouncy, bright, easy-going.",
+        "style": {
+          "spin": 0.5,
+          "twist": 3.5,
+          "arms": 2,
+          "grain": 1.7,
+          "warp": 1.0,
+          "pulse": 0.95,
+          "glow": 1.2,
+          "flicker": 0.12,
+          "wander": 0.11,
+          "haze": 0,
+          "breathRate": 0.26,
+          "breathDepth": 0.012,
+          "phase": 5.4
+        }
+      },
+      {
+        "voice": "Fenrir",
+        "id": "am_fenrir",
+        "deep": "#2A2AB8",
+        "base": "#4C4CFF",
+        "light": "#9C9CFF",
+        "cloud": "#EDEDFF",
+        "temperament": "Deep, steady: a heavy, slow vortex with a low glow.",
+        "style": {
+          "spin": 0.2,
+          "twist": 4.2,
+          "arms": 3,
+          "grain": 1.3,
+          "warp": 0.8,
+          "pulse": 0.3,
+          "glow": 0.78,
+          "flicker": 0.02,
+          "wander": 0.04,
+          "haze": 0,
+          "breathRate": 0.09,
+          "breathDepth": 0.016,
+          "phase": 6.3
+        }
+      },
+      {
+        "voice": "Michael",
+        "id": "am_michael",
+        "deep": "#365F99",
+        "base": "#5A8FCC",
+        "light": "#A9C8EA",
+        "cloud": "#F0F5FC",
+        "temperament": "Neutral newsreader: measured and unremarkable on purpose.",
+        "style": {
+          "spin": -0.3,
+          "twist": 2.0,
+          "arms": 2,
+          "grain": 1.5,
+          "warp": 0.6,
+          "pulse": 0.5,
+          "glow": 0.9,
+          "flicker": 0.05,
+          "wander": 0.05,
+          "haze": 0,
+          "breathRate": 0.18,
+          "breathDepth": 0.012,
+          "phase": 7.2
+        }
+      },
+      {
+        "voice": "Puck",
+        "id": "am_puck",
+        "deep": "#78B317",
+        "base": "#A8E63D",
+        "light": "#D5F59A",
+        "cloud": "#F8FFEB",
+        "temperament": "Youthful, energetic: fast, restless, all over the place.",
+        "style": {
+          "spin": 1.0,
+          "twist": 5.0,
+          "arms": 4,
+          "grain": 2.4,
+          "warp": 1.5,
+          "pulse": 1.7,
+          "glow": 1.3,
+          "flicker": 0.35,
+          "wander": 0.2,
+          "haze": 0,
+          "breathRate": 0.42,
+          "breathDepth": 0.016,
+          "phase": 8.1
+        }
+      },
+      {
+        "voice": "Isabella",
+        "id": "bf_isabella",
+        "deep": "#7E3A96",
+        "base": "#B060C8",
+        "light": "#DCB0E8",
+        "cloud": "#FBF0FF",
+        "temperament": "Measured British: three slow, deliberate arms.",
+        "style": {
+          "spin": 0.25,
+          "twist": 2.2,
+          "arms": 3,
+          "grain": 1.6,
+          "warp": 0.7,
+          "pulse": 0.45,
+          "glow": 0.95,
+          "flicker": 0.04,
+          "wander": 0.06,
+          "haze": 0,
+          "breathRate": 0.14,
+          "breathDepth": 0.012,
+          "phase": 9.0
+        }
+      },
+      {
+        "voice": "George",
+        "id": "bm_george",
+        "deep": "#1F3670",
+        "base": "#3A5BA0",
+        "light": "#9DB4E0",
+        "cloud": "#F3EAD3",
+        "temperament": "Classic British narrator: a stately counter-swirl.",
+        "style": {
+          "spin": -0.22,
+          "twist": 3.0,
+          "arms": 2,
+          "grain": 1.4,
+          "warp": 0.8,
+          "pulse": 0.4,
+          "glow": 0.9,
+          "flicker": 0.06,
+          "wander": 0.06,
+          "haze": 0,
+          "breathRate": 0.12,
+          "breathDepth": 0.012,
+          "phase": 9.9
+        }
+      },
+      {
+        "voice": "Fable",
+        "id": "bm_fable",
+        "deep": "#C46A15",
+        "base": "#F2953A",
+        "light": "#FFC98F",
+        "cloud": "#FFF5E8",
+        "temperament": "Storyteller: a fireside glow that flickers and drifts.",
+        "style": {
+          "spin": 0.45,
+          "twist": 4.2,
+          "arms": 2,
+          "grain": 1.9,
+          "warp": 1.2,
+          "pulse": 0.8,
+          "glow": 1.15,
+          "flicker": 0.4,
+          "wander": 0.12,
+          "haze": 0,
+          "breathRate": 0.2,
+          "breathDepth": 0.012,
+          "phase": 10.8
+        }
+      },
+      {
+        "voice": "Echo",
+        "id": "am_echo",
+        "deep": "#2C5461",
+        "base": "#4B7C8C",
+        "light": "#98BEC9",
+        "cloud": "#EAF4F7",
+        "temperament": "Relaxed baritone: big lazy billows, barely turning.",
+        "style": {
+          "spin": -0.15,
+          "twist": 2.8,
+          "arms": 1,
+          "grain": 1.1,
+          "warp": 0.9,
+          "pulse": 0.3,
+          "glow": 0.8,
+          "flicker": 0.03,
+          "wander": 0.07,
+          "haze": 0.2,
+          "breathRate": 0.08,
+          "breathDepth": 0.016,
+          "phase": 11.7
+        }
+      },
+      {
+        "voice": "Lewis",
+        "id": "bm_lewis",
+        "deep": "#8E3320",
+        "base": "#C4553A",
+        "light": "#E8A08C",
+        "cloud": "#FBEDE8",
+        "temperament": "Gruff, characterful: coarse, churning texture and an uneven light.",
+        "style": {
+          "spin": 0.55,
+          "twist": 3.2,
+          "arms": 3,
+          "grain": 3.0,
+          "warp": 1.6,
+          "pulse": 1.0,
+          "glow": 1.0,
+          "flicker": 0.55,
+          "wander": 0.1,
+          "haze": 0,
+          "breathRate": 0.22,
+          "breathDepth": 0.012,
+          "phase": 12.6
+        }
+      },
+      {
+        "voice": "Daniel",
+        "id": "bm_daniel",
+        "deep": "#232D45",
+        "base": "#3E4E6E",
+        "light": "#8C9BB8",
+        "cloud": "#E8ECF3",
+        "temperament": "Low and quiet: the slowest, dimmest, most still.",
+        "style": {
+          "spin": 0.11,
+          "twist": 1.8,
+          "arms": 2,
+          "grain": 1.2,
+          "warp": 0.5,
+          "pulse": 0.25,
+          "glow": 0.65,
+          "flicker": 0.0,
+          "wander": 0.03,
+          "haze": 0.15,
+          "breathRate": 0.07,
+          "breathDepth": 0.01,
+          "phase": 13.5
+        }
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Generate Audiobook",
+      "kind": "button",
+      "refersTo": "button-generate",
+      "description": "The one prominent button on the setup screen (glassProminent; borderedProminent on macOS 15), ⌘↩. Replaced in place by the progress card while generating.",
+      "html": "<button class=\"ds-btn-generate\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"currentColor\" aria-hidden=\"true\"><rect x=\"1\" y=\"6\" width=\"1.6\" height=\"4\" rx=\".8\"/><rect x=\"4\" y=\"3.5\" width=\"1.6\" height=\"9\" rx=\".8\"/><rect x=\"7.2\" y=\"1\" width=\"1.6\" height=\"14\" rx=\".8\"/><rect x=\"10.4\" y=\"4\" width=\"1.6\" height=\"8\" rx=\".8\"/><rect x=\"13.4\" y=\"6.5\" width=\"1.6\" height=\"3\" rx=\".8\"/></svg><span>Generate Audiobook</span></button>",
+      "css": ".ds-btn-generate { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 320px; padding: 8px 24px; border: 1px solid rgba(255,255,255,0.25); border-radius: 9999px; background: #007AFF; color: #fff; font-size: 13px; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3); cursor: default; transition: filter .15s ease-out, transform .25s cubic-bezier(.3,1.5,.6,1); } .ds-btn-generate:hover { filter: brightness(1.08); } .ds-btn-generate:active { transform: scale(0.98); filter: brightness(0.92); } .ds-btn-generate:focus-visible { outline: 3px solid rgba(0,122,255,0.5); outline-offset: 2px; } @media (prefers-color-scheme: dark) { .ds-btn-generate { background: #0A84FF; } }"
+    },
+    {
+      "name": "Generate Audiobook (disabled)",
+      "kind": "button",
+      "refersTo": "button-generate-disabled",
+      "description": "Before anything with pages is open: the same glass capsule, unfilled and dimmed.",
+      "html": "<button class=\"ds-btn-generate-off\" disabled><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"currentColor\" aria-hidden=\"true\"><rect x=\"1\" y=\"6\" width=\"1.6\" height=\"4\" rx=\".8\"/><rect x=\"4\" y=\"3.5\" width=\"1.6\" height=\"9\" rx=\".8\"/><rect x=\"7.2\" y=\"1\" width=\"1.6\" height=\"14\" rx=\".8\"/><rect x=\"10.4\" y=\"4\" width=\"1.6\" height=\"8\" rx=\".8\"/><rect x=\"13.4\" y=\"6.5\" width=\"1.6\" height=\"3\" rx=\".8\"/></svg><span>Generate Audiobook</span></button>",
+      "css": ".ds-btn-generate-off { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 320px; padding: 8px 24px; border: 1px solid rgba(0,0,0,0.08); border-radius: 9999px; background: rgba(0,0,0,0.07); color: rgba(0,0,0,0.26); font-size: 13px; font-weight: 600; } @media (prefers-color-scheme: dark) { .ds-btn-generate-off { background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.12); color: rgba(255,255,255,0.3); } }"
+    },
+    {
+      "name": "Choice Chip",
+      "kind": "chip",
+      "refersTo": "chip-glass",
+      "description": "Glass button (bordered on macOS 15), large: a secondary label, a medium value and a chevron. Opens a popover with the full choice.",
+      "html": "<div class=\"ds-chip-row\"><button class=\"ds-chip\"><span class=\"ds-chip-k\">Read</span><span class=\"ds-chip-v\">All 3 pages</span><svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2 3.5l3 3 3-3\"/></svg></button><button class=\"ds-chip\"><span class=\"ds-chip-k\">Footnotes</span><span class=\"ds-chip-v\">Skipped</span><svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2 3.5l3 3 3-3\"/></svg></button></div>",
+      "css": ".ds-chip-row { display: flex; gap: 10px; } .ds-chip { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; display: inline-flex; align-items: center; gap: 6px; padding: 7px 16px; border-radius: 9999px; border: 1px solid rgba(0,0,0,0.08); background: rgba(255,255,255,0.6); backdrop-filter: blur(12px) saturate(1.6); color: rgba(0,0,0,0.85); font-size: 12px; cursor: default; transition: background .15s ease-out, transform .25s; } .ds-chip-k { color: rgba(0,0,0,0.5); } .ds-chip-v { font-weight: 500; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-chip svg { color: rgba(0,0,0,0.5); } .ds-chip:hover { background: rgba(255,255,255,0.85); } .ds-chip:active { transform: scale(0.98); } .ds-chip:focus-visible { outline: 3px solid rgba(0,122,255,0.5); outline-offset: 2px; } @media (prefers-color-scheme: dark) { .ds-chip { background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.12); color: rgba(255,255,255,0.85); } .ds-chip-k, .ds-chip svg { color: rgba(255,255,255,0.55); } .ds-chip:hover { background: rgba(255,255,255,0.16); } }"
+    },
+    {
+      "name": "Document Card",
+      "kind": "card",
+      "refersTo": "document-card",
+      "description": "What is open: symbol, name, how much will be read and for how long, and a close glyph. Accent stroke while a file is dragged over.",
+      "html": "<div class=\"ds-doc\"><span class=\"ds-doc-icon\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 22 22\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M5 2h7.5L18 7.5V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 19V3.5A1.5 1.5 0 0 1 5.5 2zm7 1v5h5\"/><rect x=\"7\" y=\"11\" width=\"8\" height=\"1.4\" rx=\".7\" fill=\"#fff\" opacity=\".7\"/><rect x=\"7\" y=\"14\" width=\"8\" height=\"1.4\" rx=\".7\" fill=\"#fff\" opacity=\".7\"/></svg></span><div class=\"ds-doc-text\"><div class=\"ds-doc-name\">sample.pdf</div><div class=\"ds-doc-meta\">21 of 42 pages · about 1 h 05 min</div></div><button class=\"ds-doc-close\" aria-label=\"Close document\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"8\" fill=\"currentColor\"/><path d=\"M5.5 5.5l5 5m0-5l-5 5\" stroke=\"#fff\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg></button></div>",
+      "css": ".ds-doc { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(0,0,0,0.05); box-shadow: inset 0 0 0 1.5px transparent; transition: box-shadow .15s ease-out; } .ds-doc:hover { box-shadow: inset 0 0 0 1.5px #007AFF; } .ds-doc-icon { width: 30px; display: flex; justify-content: center; color: rgba(0,0,0,0.5); } .ds-doc-text { flex: 1; } .ds-doc-name { font-size: 13px; font-weight: 700; color: rgba(0,0,0,0.85); } .ds-doc-meta { font-size: 12px; color: rgba(0,0,0,0.5); font-variant-numeric: tabular-nums; margin-top: 3px; } .ds-doc-close { border: 0; background: none; padding: 0; color: rgba(0,0,0,0.26); cursor: default; } .ds-doc-close:hover { color: rgba(0,0,0,0.4); } .ds-doc-close:focus-visible { outline: 2px solid #007AFF; border-radius: 50%; } @media (prefers-color-scheme: dark) { .ds-doc { background: rgba(255,255,255,0.05); } .ds-doc-name { color: rgba(255,255,255,0.85); } .ds-doc-meta, .ds-doc-icon { color: rgba(255,255,255,0.55); } .ds-doc-close { color: rgba(255,255,255,0.25); } }"
+    },
+    {
+      "name": "Drop Zone",
+      "kind": "custom",
+      "refersTo": "drop-zone",
+      "description": "The empty source slot: one line, one supporting line, three ways in. Stroke and symbol turn accent on drag-over.",
+      "html": "<div class=\"ds-drop\"><div class=\"ds-drop-title\">Drop a PDF or a link here</div><div class=\"ds-drop-sub\">or an audiobook Narrate made, to pick up where you left off</div><div class=\"ds-drop-btns\"><button class=\"ds-drop-primary\">Open PDF…</button><button class=\"ds-drop-btn\">Paste Link</button><button class=\"ds-drop-btn\">Paste Text</button></div></div>",
+      "css": ".ds-drop { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; text-align: center; padding: 26px 16px; border-radius: 14px; background: rgba(0,0,0,0.025); border: 1.5px dashed rgba(0,0,0,0.16); transition: border-color .15s ease-out, background .15s ease-out; } .ds-drop:hover { border-color: #007AFF; background: rgba(0,122,255,0.08); } .ds-drop-title { font-size: 15px; font-weight: 600; color: rgba(0,0,0,0.85); } .ds-drop-sub { font-size: 12px; color: rgba(0,0,0,0.5); margin-top: 4px; } .ds-drop-btns { display: flex; gap: 8px; justify-content: center; margin-top: 18px; } .ds-drop-primary, .ds-drop-btn { font: inherit; font-size: 13px; padding: 6px 16px; border-radius: 9999px; border: 0; cursor: default; } .ds-drop-primary { background: #007AFF; color: #fff; } .ds-drop-btn { background: rgba(0,0,0,0.07); color: rgba(0,0,0,0.85); } .ds-drop-btn:hover { background: rgba(0,0,0,0.11); } .ds-drop-primary:focus-visible, .ds-drop-btn:focus-visible { outline: 3px solid rgba(0,122,255,0.5); outline-offset: 2px; } @media (prefers-color-scheme: dark) { .ds-drop { background: rgba(255,255,255,0.025); border-color: rgba(255,255,255,0.16); } .ds-drop-title { color: rgba(255,255,255,0.85); } .ds-drop-sub { color: rgba(255,255,255,0.55); } .ds-drop-btn { background: rgba(255,255,255,0.1); color: rgba(255,255,255,0.85); } .ds-drop-primary { background: #0A84FF; } }"
+    },
+    {
+      "name": "Voice Stage",
+      "kind": "custom",
+      "refersTo": "voice-orb-stage",
+      "description": "Signature: the chosen voice's orb (Heart shown) with its name; one button that opens the voice picker. CSS approximation of the Metal shader: a slow swirl on its own clock, never reacting to the pointer.",
+      "html": "<button class=\"ds-stage\" aria-label=\"Voice: Heart. Change voice\"><span class=\"ds-orb\"><span class=\"ds-orb-swirl\"></span></span><span class=\"ds-stage-name\">Heart <svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2 3.5l3 3 3-3\"/></svg></span></button>",
+      "css": ".ds-stage { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; display: inline-flex; flex-direction: column; align-items: center; gap: 18px; border: 0; background: none; padding: 12px; cursor: default; } .ds-orb { position: relative; width: 168px; height: 168px; border-radius: 50%; overflow: hidden; background: radial-gradient(circle at 50% 46%, #FFF3F5 0%, #FFB3C1 18%, #FF6B8A 45%, #E63E6D 72%, #7E2240 100%); box-shadow: 0 10px 27px rgba(255,107,138,0.28), inset 0 0 0 1.2px rgba(255,255,255,0.12); animation: ds-orb-breathe 5.5s ease-in-out infinite; } .ds-orb::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at 33% 24%, rgba(255,255,255,0.16), rgba(255,255,255,0) 38%); } .ds-orb-swirl { position: absolute; inset: -10%; background: conic-gradient(from 0deg, rgba(255,243,245,0.0), rgba(255,243,245,0.45), rgba(230,62,109,0.0) 30%, rgba(255,179,193,0.4) 50%, rgba(230,62,109,0.0) 80%, rgba(255,243,245,0.0)); filter: blur(10px); mix-blend-mode: screen; animation: ds-orb-spin 18s linear infinite; } .ds-stage-name { display: inline-flex; align-items: center; gap: 6px; font-size: 24px; font-weight: 600; letter-spacing: -0.2px; color: rgba(0,0,0,0.85); padding: 3px 10px; border-radius: 9999px; transition: background .15s ease-out; } .ds-stage-name svg { color: rgba(0,0,0,0.5); width: 11px; height: 11px; } .ds-stage:hover .ds-stage-name { background: rgba(0,0,0,0.07); } .ds-stage:hover .ds-stage-name svg { color: #007AFF; } .ds-stage:focus-visible { outline: 3px solid rgba(0,122,255,0.5); outline-offset: 2px; border-radius: 16px; } @keyframes ds-orb-spin { to { transform: rotate(360deg); } } @keyframes ds-orb-breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.012); } } @media (prefers-reduced-motion: reduce) { .ds-orb, .ds-orb-swirl { animation: none; } } @media (prefers-color-scheme: dark) { .ds-stage-name { color: rgba(255,255,255,0.85); } .ds-stage-name svg { color: rgba(255,255,255,0.55); } .ds-stage:hover .ds-stage-name { background: rgba(255,255,255,0.07); } }"
+    },
+    {
+      "name": "Voice Picker Tile",
+      "kind": "custom",
+      "refersTo": "voice-picker-tile",
+      "description": "One of 16 tiles in the 4 x 4 picker popover: a 72pt orb and the name. Hover plays the sample (the orb brightens only then); the selected tile gets an accent ring.",
+      "html": "<div class=\"ds-tiles\"><button class=\"ds-tile ds-tile-on\"><span class=\"ds-tile-orb\" style=\"--b:#FF6B8A;--d:#E63E6D;--l:#FFB3C1;--c:#FFF3F5\"></span><span class=\"ds-tile-name\">Heart</span></button><button class=\"ds-tile\"><span class=\"ds-tile-orb\" style=\"--b:#3FB8A8;--d:#1F8C80;--l:#A8E5DC;--c:#F0FFFC\"></span><span class=\"ds-tile-name\">Emma</span></button><button class=\"ds-tile\"><span class=\"ds-tile-orb\" style=\"--b:#F2953A;--d:#C46A15;--l:#FFC98F;--c:#FFF5E8\"></span><span class=\"ds-tile-name\">Fable</span></button></div>",
+      "css": ".ds-tiles { display: flex; gap: 8px; } .ds-tile { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; width: 104px; padding: 8px 0; display: flex; flex-direction: column; align-items: center; gap: 8px; border: 0; border-radius: 14px; background: transparent; cursor: default; transition: background .15s ease-out; } .ds-tile:hover { background: rgba(0,0,0,0.05); } .ds-tile-orb { width: 72px; height: 72px; border-radius: 50%; margin: 5px; background: radial-gradient(circle at 50% 46%, var(--c) 0%, var(--l) 20%, var(--b) 48%, var(--d) 78%); box-shadow: 0 4px 12px color-mix(in srgb, var(--b) 28%, transparent); } .ds-tile-on .ds-tile-orb { outline: 2.5px solid #007AFF; outline-offset: 2.5px; } .ds-tile-name { font-size: 12px; color: rgba(0,0,0,0.5); } .ds-tile-on .ds-tile-name { font-weight: 600; color: rgba(0,0,0,0.85); } .ds-tile:focus-visible { outline: 3px solid rgba(0,122,255,0.5); } @media (prefers-color-scheme: dark) { .ds-tile:hover { background: rgba(255,255,255,0.05); } .ds-tile-name { color: rgba(255,255,255,0.55); } .ds-tile-on .ds-tile-name { color: rgba(255,255,255,0.85); } .ds-tile-on .ds-tile-orb { outline-color: #0A84FF; } }"
+    },
+    {
+      "name": "Player Bar",
+      "kind": "nav",
+      "refersTo": "player-bar",
+      "description": "Glass panel floating over the read-along text: voice button, transport with the accent play circle over the scrubber, and the speed button.",
+      "html": "<div class=\"ds-player\"><div class=\"ds-player-voice\"><span class=\"ds-player-orb\"></span><span><b>Kingdom and Church</b><small>Heart · MP3 ▾</small></span></div><div class=\"ds-player-mid\"><div class=\"ds-player-transport\"><span>−10</span><button class=\"ds-play\" aria-label=\"Play\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"#fff\" aria-hidden=\"true\"><path d=\"M5 3.2v11.6c0 .7.8 1.1 1.4.7l9-5.8a.85.85 0 0 0 0-1.4l-9-5.8C5.8 2.1 5 2.5 5 3.2z\"/></svg></button><span>+10</span></div><div class=\"ds-player-scrub\"><small>4:12</small><span class=\"ds-track\"><i></i></span><small>38:40</small></div></div><button class=\"ds-speed\">1.5× <svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2 3.5l3 3 3-3\"/></svg></button></div>",
+      "css": ".ds-player { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 96px; max-width: 1000px; padding: 0 20px; border-radius: 24px; background: rgba(255,255,255,0.7); backdrop-filter: blur(20px) saturate(1.8); border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 4px 12px rgba(0,0,0,0.12); color: rgba(0,0,0,0.85); } .ds-player-voice { display: flex; align-items: center; gap: 8px; } .ds-player-voice b { display: block; font-size: 13px; font-weight: 600; } .ds-player-voice small { font-size: 10px; color: rgba(0,0,0,0.5); } .ds-player-orb { width: 26px; height: 26px; border-radius: 50%; background: radial-gradient(circle at 50% 46%, #FFF3F5, #FF6B8A 50%, #E63E6D); } .ds-player-mid { display: flex; flex-direction: column; align-items: center; gap: 6px; } .ds-player-transport { display: flex; align-items: center; gap: 22px; font-size: 13px; font-weight: 500; } .ds-play { width: 44px; height: 44px; border-radius: 50%; border: 0; background: #007AFF; display: grid; place-items: center; cursor: default; transition: transform .25s cubic-bezier(.3,1.5,.6,1); } .ds-play:hover { filter: brightness(1.08); } .ds-play:active { transform: scale(0.94); } .ds-play:focus-visible { outline: 3px solid rgba(0,122,255,0.5); outline-offset: 2px; } .ds-player-scrub { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; } .ds-player-scrub small { font-size: 10px; color: rgba(0,0,0,0.5); width: 44px; } .ds-player-scrub small:first-child { text-align: right; } .ds-track { position: relative; width: 300px; height: 4px; border-radius: 2px; background: rgba(0,0,0,0.1); } .ds-track i { position: absolute; left: 0; top: 0; bottom: 0; width: 11%; border-radius: 2px; background: #007AFF; } .ds-speed { font: inherit; font-size: 13px; font-weight: 600; padding: 5px 10px; border: 0; border-radius: 9999px; background: transparent; color: inherit; display: inline-flex; align-items: center; gap: 4px; cursor: default; transition: background .15s ease-out; } .ds-speed svg { transform: rotate(180deg); width: 8px; height: 8px; color: rgba(0,0,0,0.5); } .ds-speed:hover { background: rgba(0,0,0,0.06); } .ds-speed:focus-visible { outline: 2px solid #007AFF; } @media (prefers-color-scheme: dark) { .ds-player { background: rgba(40,40,40,0.7); border-color: rgba(255,255,255,0.1); color: rgba(255,255,255,0.85); } .ds-player-voice small, .ds-player-scrub small { color: rgba(255,255,255,0.55); } .ds-track { background: rgba(255,255,255,0.15); } .ds-play, .ds-track i { background: #0A84FF; } .ds-speed:hover { background: rgba(255,255,255,0.06); } }"
+    },
+    {
+      "name": "Progress Card",
+      "kind": "card",
+      "refersTo": "progress-card",
+      "description": "Replaces Generate Audiobook in place while generating: a thin linear bar, progress text and Cancel on a glass panel.",
+      "html": "<div class=\"ds-progress\"><span class=\"ds-progress-bar\"><i></i></span><div class=\"ds-progress-row\"><span>12 of 40 · 6:20 of audio · about 2:10 left</span><button>Cancel</button></div></div>",
+      "css": ".ds-progress { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; width: 440px; padding: 12px 16px; border-radius: 16px; background: rgba(255,255,255,0.7); backdrop-filter: blur(20px) saturate(1.8); border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 4px 12px rgba(0,0,0,0.12); font-size: 12px; color: rgba(0,0,0,0.5); } .ds-progress-bar { display: block; height: 4px; border-radius: 2px; background: rgba(0,0,0,0.1); overflow: hidden; } .ds-progress-bar i { display: block; height: 100%; width: 30%; background: #007AFF; } .ds-progress-row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-variant-numeric: tabular-nums; } .ds-progress-row button { font: inherit; font-size: 11px; padding: 2px 10px; border-radius: 9999px; border: 0; background: rgba(0,0,0,0.07); color: rgba(0,0,0,0.85); cursor: default; } .ds-progress-row button:hover { background: rgba(0,0,0,0.11); } .ds-progress-row button:focus-visible { outline: 2px solid #007AFF; } @media (prefers-color-scheme: dark) { .ds-progress { background: rgba(40,40,40,0.7); border-color: rgba(255,255,255,0.1); color: rgba(255,255,255,0.55); } .ds-progress-bar { background: rgba(255,255,255,0.15); } .ds-progress-bar i { background: #0A84FF; } .ds-progress-row button { background: rgba(255,255,255,0.1); color: rgba(255,255,255,0.85); } }"
+    },
+    {
+      "name": "Toast",
+      "kind": "custom",
+      "refersTo": "toast",
+      "description": "Brief confirmation or warning that slides up from the bottom on a glass panel; status colour only on the icon.",
+      "html": "<div class=\"ds-toast\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"8\" r=\"8\" fill=\"#34C759\"/><path d=\"M4.5 8.2l2.3 2.3 4.7-4.8\" stroke=\"#fff\" stroke-width=\"1.6\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><span>Saved 12 pages as sample (pages 6–17).pdf</span></div>",
+      "css": ".ds-toast { font-family: -apple-system, 'SF Pro', system-ui, sans-serif; display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 12px; background: rgba(255,255,255,0.7); backdrop-filter: blur(20px) saturate(1.8); border: 1px solid rgba(0,0,0,0.1); box-shadow: 0 4px 12px rgba(0,0,0,0.12); font-size: 12px; color: rgba(0,0,0,0.85); } @media (prefers-color-scheme: dark) { .ds-toast { background: rgba(40,40,40,0.7); border-color: rgba(255,255,255,0.1); color: rgba(255,255,255,0.85); } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Voice Stage",
+    "overview": "Narrate is a plain Mac window with one living thing in it. Everything that frames the work (window background, grouped surfaces, labels, buttons, popovers) is stock macOS: system semantic colours, SF, SF Symbols, Liquid Glass on macOS 26 and regular materials on macOS 15. Against that quiet frame, the chosen voice sits at the centre of the setup screen as a shader-lit orb that swirls in its own colours and its own temperament. The screen reads in one line: what's open, who will read it, what to read, start.\n\nThe system is spare on purpose. The setup window is 560 × 780pt and holds a source slot at the top, then one centred group (orb, voice name, two choice chips, one prominent Generate Audiobook button, one caption line). There are no hint lines, notes or section headers on that screen; choices live behind glass chips that open popovers, and anything rarely changed lives in the Settings window (⌘,). The reader swaps the stage for a book: a centred serif column with the spoken word highlighted, and a glass player bar floating over it.\n\nThe incumbent world refuses a settings-style form of equal-weight sections, and it refuses custom chrome: no brand accent, no bespoke buttons where a system or glass style exists.",
+    "keyCharacteristics": [
+      "Stock macOS frame; the voice orb's palette is the only strong colour.",
+      "One prominent button per moment, in the system accent.",
+      "Choices as glass chips with popovers; rare options in Settings (⌘,).",
+      "SF everywhere in the interface; New York only for the text being read.",
+      "Orbs keep their own rhythm: they never follow the pointer or react to the app, and brighten only while their own sample plays.",
+      "Less text on the setup screen: every line has to earn its place."
+    ],
+    "rules": [
+      {
+        "name": "The One Voice of Colour Rule",
+        "body": "The orb's palette is the only strong colour on any screen. Everything else is a system semantic colour, and the system accent appears only on the one prominent control and on selection. Status colours mark state and never decorate.",
+        "section": "colors"
+      },
+      {
+        "name": "The No Brand Accent Rule",
+        "body": "There is no custom accent asset. The accent is whatever the user chose in System Settings; never hard-code a blue.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Faces Rule",
+        "body": "SF for everything the app says; New York only for the words being narrated. Never set interface text in the serif or reading text in SF.",
+        "section": "typography"
+      },
+      {
+        "name": "The Default Sizes Rule",
+        "body": "Use SwiftUI text styles (`.headline`, `.callout`, `.caption`) rather than fixed sizes; the explicit sizes above (24, 34, 18.5) are the only exceptions, each for a single element.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Centred Group Rule",
+        "body": "Voice, what to read and the start button stay together as one centred group; progress replaces the button in place rather than appearing elsewhere.",
+        "section": "layout"
+      },
+      {
+        "name": "The Settings Window Rule",
+        "body": "An option the user rarely changes (narration speed, file format, update checks) goes in Settings (⌘,), a grouped Form, never on the setup screen.",
+        "section": "layout"
+      },
+      {
+        "name": "The Glass Through Glass.swift Rule",
+        "body": "Every glass surface goes through the helpers in `Glass.swift` (`glassPanel`, `glassCircle`, `glassButton`, `prominentGlassButton`) so macOS 15 gets a matching material. Never call `glassEffect` directly in a view.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** use system semantic colours and SwiftUI text styles for everything except the voice orb, the voice name (24pt semibold) and the reading text (New York 18.5pt).",
+      "**Do** keep exactly one prominent control per moment, in the system accent (Generate Audiobook on the setup screen, Open PDF… while nothing is open, the play circle in the reader, Done in Choose Pages).",
+      "**Do** present choices as glass chips that open popovers, through the `Glass.swift` helpers so macOS 15 gets materials.",
+      "**Do** put rarely changed options in the Settings window (⌘,) and give every main action a menu command and shortcut.",
+      "**Do** let each orb keep its own rhythm, and brighten it only while its own sample is playing.",
+      "**Do** honour Reduce Motion (orbs pause, springs drop to no animation) and throttle the orbs when Narrate is in the background."
+    ],
+    "donts": [
+      "**Don't** make an orb follow the pointer or reflect app state such as progress or generation; its only change is brightening while its own sample plays. The earlier progress ring around the stage orb was removed for this reason.",
+      "**Don't** add hint lines, accent or note lines, or section headers to the setup screen: less text is more there.",
+      "**Don't** add a brand accent colour or a second strong colour; the orb's palette is the only one.",
+      "**Don't** build custom chrome where a system control, glass style or SF Symbol exists.",
+      "**Don't** set interface text in the serif, or reading text in SF.",
+      "**Don't** call `glassEffect` directly in a view; go through `Glass.swift`."
+    ]
+  }
+}

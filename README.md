@@ -56,14 +56,15 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
 
 ## Using it
 
-1. **PDF** — drop it on the window (or the Dock icon), or click to browse. Every page is read once,
-   and the file's chapters are listed (from its bookmarks, or detected from headings when it has
-   none). Tick the chapters you want, type page ranges (`6-13, 24-50` — as many as you like in one
-   audiobook), or open **Choose Pages…** to flip through the PDF itself: pages that won't be
+1. **PDF** — drop it on the window (or the Dock icon), or *Open PDF…*. Every page is read once,
+   and the file's chapters are found (from its bookmarks, or detected from headings when it has
+   none). In the **Read** popover, tick the chapters you want, type page ranges (`6-13, 24-50` — as
+   many as you like in one audiobook), or open **Choose in PDF…** to flip through the PDF itself: pages that won't be
    narrated are veiled, and Start Here / End Here marks a run of pages while you scroll. The word
    count, the preview and the reader only ever show what's selected.
-2. **Text** — paste anything; blank lines separate paragraphs.
-3. **Link** — paste a URL (or drag a link in) and Narrate reads the article: the page loads in a
+2. **Text** — *Paste Text* reads what's on the clipboard (or opens a box to type into); blank lines
+   separate paragraphs.
+3. **Link** — *Paste Link* reads the link on the clipboard (or drag a link in, or type one) and Narrate reads the article: the page loads in a
    hidden web view and a Reader-style extractor pulls out the body text — no menus, ads, share bars,
    comments, footnote markers or endnotes — plus the title and author. Links straight to a PDF are
    downloaded to `~/Downloads` and opened like any PDF. If there's no article to be had (a login
@@ -71,14 +72,15 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    sign in if asked (logins stick between runs), get the article on screen, then hit **Capture Page
    Text**. Capture tries, in order: page-scan images → OCR (JSTOR's viewer), the article's text,
    then scroll-and-screenshot → OCR. Running headers, page numbers and footnotes are stripped.
-4. Pick a voice: click the voice row (or ⇧⌘V) for a grid of sixteen colour orbs, one per voice —
-   hover one to hear it, click to choose. Previews are instant because samples are rendered once in
-   the background and cached. Speed and format live under
-   *Options* (1× MP3 by default; your choices are remembered). **Generate Audiobook** (⌘↩).
-   For PDFs, *Skip page numbers & footnotes* (on by default) leaves out page numbers, running heads,
-   footnotes and the note marks in the text, detected from the page layout.
-   Only want a chapter or two as a file, not read aloud? With some pages chosen, **Save PDF…** under
-   *Pages to narrate* (or *File ▸ Save Pages as PDF…*, ⇧⌘S) writes just those pages as a new PDF,
+4. The voice sits in the middle of the window as a living orb: each of the sixteen voices has its
+   own colours and its own way of swirling and glowing. Click the orb (or ⇧⌘V) for the grid of all
+   sixteen — hover one to hear it, click to choose. Previews are instant because samples are rendered
+   once in the background and cached. Under the orb, **Read** chooses the chapters or pages and
+   **Footnotes** whether page numbers, running heads, footnotes and note marks are skipped (the
+   default, detected from the page layout). **Generate Audiobook** (⌘↩) starts it.
+   Reading speed, file format and update checks are in *Narrate ▸ Settings…* (⌘,); 1× MP3 by default.
+   Only want a chapter or two as a file, not read aloud? With some pages chosen, **Save as PDF…** in
+   the *Read* popover (or *File ▸ Save Pages as PDF…*, ⇧⌘S) writes just those pages as a new PDF,
    with bookmarks for the chapters in it — before narrating, or from *Export* in the reader while it runs.
 5. The reader opens as soon as the first chunk is synthesized and plays while the rest generates in
    the background. Skip anywhere — the engine synthesizes that part next, then fills in the gaps.
@@ -105,7 +107,8 @@ build.sh                        builds dist/Narrate.app (Swift + embedded Python
 NarrateApp/Sources/
   NarrateApp.swift              app entry, windows, menu commands, Finder open-with
   AppModel.swift                all state: setup, documents, generation, reader
-  HomeView.swift                setup screen (source, document, voices, options)
+  HomeView.swift                setup screen: what's open, the voice stage, Read/Footnotes, Generate
+  SettingsView.swift            Settings window (reading speed, format, updates)
   ReaderView.swift              reader screen + player bar
   ReadAlongTextView.swift       NSTextView-based read-along with word highlighting
   PagePicker.swift              the Choose Pages window (PDFKit viewer, chapters, page ranges)
@@ -120,7 +123,8 @@ NarrateApp/Sources/
   Player.swift                  AVPlayer-based streaming player + voice sample player
   Models.swift                  voices, documents, narration + sidecar format
   Glass.swift                   Liquid Glass (macOS 26) / material (macOS 15) styling helpers
-  VoiceOrb.swift                animated voice orbs, the voice row and the picker popover
+  VoiceOrb.swift                voice orbs (per-voice colours + temperament) and the picker popover
+NarrateApp/Shaders/VoiceOrb.metal  the orb shader (swirl, inner light), compiled to default.metallib by build.sh
   Updater.swift                 Sparkle updater (appcast on gh-pages)
 NarrateApp/Resources/           Info.plist, icon generator
 engine/narrate_engine.py        the Python side: stdin/stdout JSON server (streams chunks, honours skip-ahead)

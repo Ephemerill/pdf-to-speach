@@ -87,6 +87,10 @@ xcrun swiftc -O -parse-as-library -swift-version 5 -target "${ARCH}-apple-macos$
   -module-cache-path "$MODCACHE" -F "$SPARKLE" -framework Sparkle \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   NarrateApp/Sources/*.swift -o "$CONTENTS/MacOS/Narrate"
+# The voice orbs' shader → default.metallib (SwiftUI's ShaderLibrary.default).
+echo "▸ Compiling shaders…"
+xcrun -sdk macosx metal -target "air64-apple-macos${MIN_MACOS}" -c NarrateApp/Shaders/VoiceOrb.metal -o "$BUILD/VoiceOrb.air"
+xcrun -sdk macosx metallib "$BUILD/VoiceOrb.air" -o "$BUILD/default.metallib"
 if [[ ! -d "$CONTENTS/Frameworks/Sparkle.framework" ]]; then
   ditto "$SPARKLE/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
   sign_sparkle >/dev/null
@@ -94,6 +98,7 @@ fi
 
 if $swift_only && [[ -d "$RES/python" ]]; then
   cp NarrateApp/Resources/Info.plist "$CONTENTS/Info.plist"
+  cp "$BUILD/default.metallib" "$RES/default.metallib"
   sign "$CONTENTS/MacOS/Narrate" >/dev/null 2>&1 || true
   echo "✓ Swift binary updated in $APP"
   exit 0
@@ -133,6 +138,7 @@ ditto "$SPARKLE/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
 cp NarrateApp/Resources/Info.plist "$CONTENTS/Info.plist"
 echo -n "APPL????" > "$CONTENTS/PkgInfo"
 rsync -a --exclude "__pycache__" engine/ "$RES/engine/"
+cp "$BUILD/default.metallib" "$RES/default.metallib"
 rsync -a --exclude ".deps-ok" "$PYDIR/" "$RES/python/"
 
 if [[ ! -f "$BUILD/AppIcon.icns" ]] || [[ NarrateApp/Resources/make-icon.swift -nt "$BUILD/AppIcon.icns" ]]; then

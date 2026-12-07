@@ -1,167 +1,208 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// The setup screen, built around the chosen voice: what's open sits at the top, the voice's orb in
+/// the middle is the button that starts the audiobook, and the two choices that matter (what to read,
+/// footnotes) sit under it. Everything rarely touched lives in Settings (⌘,).
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @State private var isDropTargeted = false
-    @State private var showOptions = false
-
-    private var speedLabel: String {
-        String(format: "%.2f×", model.speed).replacingOccurrences(of: "0×", with: "×")
-    }
 
     var body: some View {
-        @Bindable var model = model
-        VStack(spacing: 0) {
-            Form {
-                Section {
-                    Picker("Source", selection: $model.source) {
-                        ForEach(AppModel.Source.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden()
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 2)
-
-                    switch model.source {
-                    case .pdf: dropZone
-                    case .text: textPane
-                    case .link: linkPane
-                    }
-                } header: {
-                    Text("Source")
+        GeometryReader { geo in
+            let compact = geo.size.height < 720
+            VStack(spacing: 0) {
+                SourceSlot(isDropTargeted: isDropTargeted)
+                    .padding(.horizontal, 24).padding(.top, 16)
+                Spacer(minLength: compact ? 12 : 24)
+                // Voice, what to read, and the button that starts it stay together as one group.
+                VStack(spacing: 0) {
+                    VoiceStage(orbSize: compact ? 128 : 168)
+                    StartBar()
+                        .padding(.horizontal, 24).padding(.top, 28)
+                    SaveCaption()
+                        .padding(.horizontal, 24).padding(.top, 10)
                 }
-
-                if let doc = model.document { DocumentCard(doc: doc) }
-
-                Section("Voice") {
-                    VoicesDownloadStatus()
-                    VoiceRow()
-                }
-
-                // 1× MP3 is what nearly everyone wants, so these stay folded away until needed.
-                Section {
-                    DisclosureGroup(isExpanded: $showOptions) {
-                        LabeledContent("Speed") {
-                            HStack(spacing: 10) {
-                                Slider(value: $model.speed, in: 0.7...2.0, step: 0.05).frame(maxWidth: 220)
-                                Text(speedLabel).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
-                            }
-                        }
-                        Picker("Format", selection: $model.format) {
-                            ForEach(model.formats, id: \.self) { Text($0.uppercased()).tag($0) }
-                        }
-                        .pickerStyle(.segmented).frame(maxWidth: 220)
-                        LabeledContent("Updates") {
-                            HStack(spacing: 12) {
-                                @Bindable var updater = model.updater
-                                Toggle("Check automatically", isOn: $updater.automatic).toggleStyle(.checkbox)
-                                Spacer()
-                                Text("v\(Updater.currentVersion)").foregroundStyle(.tertiary).monospacedDigit()
-                                Button("Check Now") { model.updater.check() }
-                                    .controlSize(.small).disabled(!model.updater.canCheck)
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Text("Options")
-                            Spacer()
-                            if !showOptions {
-                                Text("\(speedLabel) · \(model.format.uppercased())").foregroundStyle(.secondary).monospacedDigit()
-                            }
-                        }
-                    }
-                }
+                Spacer(minLength: compact ? 12 : 24)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .contentMargins(.bottom, 96, for: .scrollContent)   // room to scroll clear of the floating action
+            .padding(.bottom, 16)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
-        .overlay(alignment: .bottom) { footer }
         .background(.background)
         .dropDestination(for: URL.self) { urls, _ in
             model.open(urls); return true
         } isTargeted: { isDropTargeted = $0 }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { StatusPill(status: model.status) }
+            if !model.status.isReady {
+                ToolbarItem(placement: .primaryAction) { StatusPill(status: model.status) }
+            }
         }
-        .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, 100) }
+        .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, 20) }
         .sheet(isPresented: .constant(isSetupSheetShown)) { SetupSheet() }
+        .animation(.snappy, value: model.document == nil)
     }
 
     private var isSetupSheetShown: Bool {
-        switch model.status {
-        case .failed: return true
-        default: return false
-        }
+        if case .failed = model.status { return true }
+        return false
     }
+}
 
-    // MARK: Source panes
+// MARK: - What's open
 
-    private var dropZone: some View {
-        VStack(spacing: 10) {
-            if model.isExtracting {
-                ProgressView().controlSize(.regular)
-                VStack(spacing: 3) {
-                    Text(model.extractLabel).font(.headline).lineLimit(1)
-                    Text("Big files take a moment — every page is read once, then you pick what to narrate.")
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
+/// The top of the screen: a drop target with three ways in when nothing is open, the document once it is.
+private struct SourceSlot: View {
+    @Environment(AppModel.self) private var model
+    let isDropTargeted: Bool
+    @State private var entry: AppModel.Source?     // .link / .text: typing one in by hand
+
+    var body: some View {
+        Group {
+            if let doc = model.document {
+                DocumentHeader(doc: doc, isDropTargeted: isDropTargeted)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            } else if model.isExtracting {
+                busy(model.extractLabel, "Big files take a moment.")
+            } else if entry == .link || model.isCapturing {
+                LinkEntry { entry = nil }
+            } else if entry == .text {
+                TextEntry { entry = nil }
             } else {
-                Image(systemName: "doc.richtext")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-                VStack(spacing: 3) {
-                    Text("Drop a PDF here").font(.headline)
-                    Text("or ").foregroundStyle(.secondary) +
-                    Text("choose a file…").foregroundStyle(Color.accentColor)
-                }
+                emptyState
             }
         }
-        .frame(maxWidth: .infinity).frame(height: 150)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.025))
-        )
+        .onChange(of: model.document == nil) { _, empty in if !empty { entry = nil } }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "doc.richtext")
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+            VStack(spacing: 4) {
+                Text("Drop a PDF or a link here").font(.title3.weight(.semibold))
+                Text("or an audiobook Narrate made, to pick up where you left off")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Button { model.chooseFile() } label: { Label("Open PDF…", systemImage: "folder") }
+                    .buttonStyle(.borderedProminent)
+                Button { pasteLink() } label: { Label("Paste Link", systemImage: "link") }
+                    .help("Reads the link on the clipboard, or lets you type one in")
+                Button { pasteText() } label: { Label("Paste Text", systemImage: "doc.on.clipboard") }
+                    .help("Reads the text on the clipboard, or lets you type some in")
+            }
+            .controlSize(.large)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 26)
+        .background(dropFill, in: RoundedRectangle(cornerRadius: 14))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary.opacity(0.18))
+                .foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary.opacity(0.16))
         )
-        .contentShape(Rectangle())
-        .onTapGesture { if !model.isExtracting { model.chooseFile() } }
         .animation(.easeOut(duration: 0.15), value: isDropTargeted)
     }
 
-    private var textPane: some View {
-        @Bindable var model = model
-        return VStack(alignment: .trailing, spacing: 8) {
-            TextEditor(text: $model.pastedText)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .frame(height: 150)
-                .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
-                .overlay(alignment: .topLeading) {
-                    if model.pastedText.isEmpty {
-                        Text("Paste anything — an article, notes, a chapter. Blank lines separate paragraphs.")
-                            .foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.top, 7).allowsHitTesting(false)
-                    }
-                }
-            Button("Use This Text") { model.useText() }
-                .disabled(model.pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    private var dropFill: Color { isDropTargeted ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.025) }
+
+    private func busy(_ title: String, _ detail: String) -> some View {
+        VStack(spacing: 10) {
+            ProgressView().controlSize(.regular)
+            Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+            Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30).padding(.horizontal, 20)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private var linkPane: some View {
+    /// The clipboard holds a link: read it straight away. Otherwise open the field to type one.
+    private func pasteLink() {
+        let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if BrowserController.webURL(from: clip) != nil { model.linkText = clip; model.readArticle(clip) }
+        else { entry = .link }
+    }
+
+    /// The clipboard holds text: use it as the document. Otherwise open the editor.
+    private func pasteText() {
+        let clip = NSPasteboard.general.string(forType: .string) ?? ""
+        if clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { entry = .text; return }
+        model.pastedText = clip
+        model.useText()
+    }
+}
+
+/// What's open: name, how much will be read and for how long, and a way to close it.
+private struct DocumentHeader: View {
+    @Environment(AppModel.self) private var model
+    let doc: SourceDocument
+    let isDropTargeted: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: doc.isPDF ? "doc.text.fill" : (doc.method != nil ? "globe" : "text.alignleft"))
+                .font(.system(size: 22)).foregroundStyle(.secondary).frame(width: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(doc.name).font(.headline).lineLimit(2)
+                Text(isDropTargeted ? "Drop to open this instead" : meta)
+                    .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                    .contentTransition(.numericText())
+            }
+            Spacer(minLength: 8)
+            Button { model.clearDocument() } label: {
+                Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Close, to open something else")
+            .accessibilityLabel("Close document")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 1.5).opacity(isDropTargeted ? 1 : 0)
+        }
+        .animation(.snappy, value: doc.selection)
+    }
+
+    private var meta: String {
+        let minutes = Double(doc.words) / (165 * model.speed)
+        var parts: [String] = []
+        if doc.isPDF {
+            parts.append(doc.isEverythingSelected ? "\(doc.pages) pages" : "\(doc.selection.count) of \(doc.pages) pages")
+        } else if let m = doc.method {
+            parts.append("Web page via \(m)")
+        } else {
+            parts.append("Pasted text")
+        }
+        parts.append(doc.words == 0 ? "nothing to read" : "about \(Format.duration(minutes * 60))")
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Typing a link in by hand, and the way into the built-in browser for pages behind a login.
+private struct LinkEntry: View {
+    @Environment(AppModel.self) private var model
+    let close: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
         @Bindable var model = model
         let hasLink = BrowserController.webURL(from: model.linkText) != nil
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                TextField("URL", text: $model.linkText, prompt: Text("Paste a link to an article…"))
+                Text("Read a web page").font(.headline)
+                Spacer()
+                Button("Cancel", action: close).buttonStyle(.link).disabled(model.isCapturing)
+            }
+            HStack(spacing: 8) {
+                TextField("Link", text: $model.linkText, prompt: Text("https://…"))
                     .textFieldStyle(.roundedBorder).labelsHidden()
+                    .focused($focused)
                     .onSubmit { model.readArticle() }
-                    // Pasting a whole link into the empty field is the whole gesture — no button needed.
+                    // Pasting a whole link into the empty field is the whole gesture.
                     .onChange(of: model.linkText) { old, new in
                         if old.isEmpty, new.count > 12, BrowserController.webURL(from: new) != nil, !model.isCapturing { model.readArticle() }
                     }
@@ -176,204 +217,376 @@ struct HomeView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!hasLink || model.isCapturing)
             }
+            Text("Narrate pulls out just the article. Behind a login (JSTOR, a library proxy)? Open it in the browser, sign in, get the article on screen, then Capture Page Text.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Open in Browser…") { model.openLink() }.disabled(!hasLink || model.isCapturing)
                 Button("Capture Page Text") { model.capturePage() }.disabled(!model.browser.isOpen || model.isCapturing)
             }
             .controlSize(.small)
-            Text("Narrate reads the article itself — no menus, ads or comments — and links to PDFs are downloaded. For pages behind a login (JSTOR, university proxies…), open the browser, sign in, get the article on screen, then Capture Page Text; page scans are read with on-device OCR.")
-                .font(.caption).foregroundStyle(.secondary)
         }
+        .padding(16)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
+        .onAppear { focused = true }
     }
+}
 
-    // MARK: Footer
+/// Typing or editing text by hand.
+private struct TextEntry: View {
+    @Environment(AppModel.self) private var model
+    let close: () -> Void
+    @FocusState private var focused: Bool
 
-    /// Floats over the form: a glass progress card while generating, the primary action otherwise.
-    private var footer: some View {
-        Group {
-            if model.isGenerating {
-                VStack(spacing: 6) {
-                    if let label = model.progress.label {
-                        ProgressView().progressViewStyle(.linear)
-                        HStack { Text(label); Spacer(); Button("Cancel", role: .cancel) { model.cancelGeneration() } }
-                    } else {
-                        ProgressView(value: model.progress.fraction).progressViewStyle(.linear)
-                        HStack {
-                            Text("\(model.progress.done)/\(model.progress.total) · \(Format.time(model.progress.seconds)) of audio"
-                                 + (model.progress.eta.map { " · ~\(Format.time($0)) left" } ?? ""))
-                                .monospacedDigit()
-                            Spacer()
-                            Button("Cancel", role: .cancel) { model.cancelGeneration() }
-                        }
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Read some text").font(.headline)
+                Spacer()
+                Button("Cancel", action: close).buttonStyle(.link)
+            }
+            TextEditor(text: $model.pastedText)
+                .font(.body)
+                .focused($focused)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(height: 140)
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+                .overlay(alignment: .topLeading) {
+                    if model.pastedText.isEmpty {
+                        Text("Type or paste an article, notes, a chapter. Blank lines separate paragraphs.")
+                            .foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.top, 7).allowsHitTesting(false)
                     }
                 }
-                .font(.callout).foregroundStyle(.secondary)
-                .controlSize(.small)
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .frame(maxWidth: 520)
-                .glassPanel(cornerRadius: 16)
-            } else if model.generateWhenReady, model.canQueueGeneration {
-                HStack(spacing: 10) {
-                    ProgressView(value: model.status == .downloading ? model.kokoro.fraction : nil).progressViewStyle(.circular).controlSize(.small)
-                    Text("Starts as soon as the voices are ready").font(.callout)
-                    Spacer()
-                    Button("Cancel", role: .cancel) { model.generateWhenReady = false }.controlSize(.small)
+            HStack {
+                Spacer()
+                Button("Use This Text") { model.useText() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
+        .onAppear { focused = true }
+    }
+}
+
+// MARK: - The voice stage
+
+/// The chosen voice at the centre: its orb (click it to change voice), its name, and the two choices
+/// about the document under it.
+private struct VoiceStage: View {
+    @Environment(AppModel.self) private var model
+    let orbSize: CGFloat
+    @State private var hoveringName = false   // the button's own feedback; the orb itself never reacts
+
+    var body: some View {
+        @Bindable var model = model
+        let voice = Voice.named(model.voiceID)
+        VStack(spacing: 0) {
+            Button { model.showVoicePicker.toggle() } label: {
+                VStack(spacing: 18) {
+                    let playing = model.samplePlayer.playingID == voice.id
+                    VoiceOrb(voice: voice, size: orbSize, active: playing, level: playing ? model.samplePlayer.level : 0)
+                        .frame(width: orbSize + 24, height: orbSize + 24)
+                        .id(voice.id)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    HStack(spacing: 6) {
+                        Text(voice.name).font(.system(size: 24, weight: .semibold)).tracking(-0.2)
+                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(hoveringName ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 3)
+                    .background(Color.primary.opacity(hoveringName ? 0.07 : 0), in: Capsule())
+                    .contentTransition(.opacity)
+                    .animation(.easeOut(duration: 0.15), value: hoveringName)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .frame(maxWidth: 520)
-                .glassPanel(cornerRadius: 16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(OrbButtonStyle())
+            .onHover { hoveringName = $0 }
+            .help("Change the voice (⇧⌘V)")
+            .accessibilityLabel("Voice: \(voice.name). Change voice")
+            .popover(isPresented: $model.showVoicePicker, arrowEdge: .bottom) {
+                VoicePicker(selected: model.voiceID, onChoose: { id in
+                    withAnimation(.smooth(duration: 0.4)) { model.voiceID = id }
+                }) { model.showVoicePicker = false }
+            }
+
+            if let doc = model.document, doc.isPDF {
+                HStack(spacing: 10) {
+                    PagesChip(doc: doc)
+                    FootnotesChip(doc: doc)
+                }
+                .padding(.top, 24)
+                .transition(.opacity)
+            }
+
+            if model.status == .downloading, !model.generateWhenReady {
+                VoicesDownloadStatus()
+                    .frame(maxWidth: 380)
+                    .padding(.top, 18)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.smooth(duration: 0.4), value: voice.id)
+    }
+}
+
+private struct OrbButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
+    }
+}
+
+/// The bottom of the screen: the start button, which turns into progress (and Cancel) once pressed.
+private struct StartBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Group {
+            if model.isGenerating {
+                progressCard {
+                    if model.progress.label == nil {
+                        ProgressView(value: model.progress.fraction).progressViewStyle(.linear)
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
+                    HStack {
+                        Text(progressText).monospacedDigit()
+                        Spacer()
+                        Button("Cancel", role: .cancel) { model.cancelGeneration() }
+                    }
+                }
+            } else if model.generateWhenReady, model.canQueueGeneration {
+                progressCard {
+                    ProgressView(value: model.status == .downloading ? model.kokoro.fraction : nil).progressViewStyle(.linear)
+                    HStack {
+                        Text("Starts as soon as the voices are ready")
+                        Spacer()
+                        Button("Cancel", role: .cancel) { model.generateWhenReady = false }
+                    }
+                }
             } else {
-                Button {
-                    model.generate()
-                } label: {
+                Button { model.generate() } label: {
                     Label("Generate Audiobook", systemImage: "waveform")
                         .font(.body.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 2)
-                        .frame(maxWidth: 400)
+                        .frame(maxWidth: 320)
                 }
                 .prominentGlassButton().controlSize(.large)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!model.canGenerate && !model.canQueueGeneration)
-                .help(model.canQueueGeneration ? "The voices are still downloading — press to start as soon as they're ready" : "")
+                .disabled(!canStart)
+                .help(help)
             }
         }
-        .padding(.horizontal, 20).padding(.bottom, 18)
         .animation(.snappy, value: model.isGenerating)
         .animation(.snappy, value: model.generateWhenReady)
     }
+
+    private func progressCard<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        VStack(spacing: 6) { content() }
+            .font(.callout).foregroundStyle(.secondary)
+            .controlSize(.small)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .frame(maxWidth: 440)
+            .glassPanel(cornerRadius: 16)
+    }
+
+    private var hasPages: Bool { model.document.map { !$0.isPDF || !$0.selection.isEmpty } ?? false }
+    private var canStart: Bool { hasPages && (model.canGenerate || model.canQueueGeneration) }
+
+    private var help: String {
+        if model.document == nil { return "Open something to read first" }
+        if !hasPages { return "Choose at least one page to read" }
+        if model.canQueueGeneration { return "The voices are still downloading. Press to start as soon as they're ready." }
+        return "Make the audiobook and start listening (⌘↩)"
+    }
+
+    private var progressText: String {
+        if let label = model.progress.label { return label }
+        let p = model.progress
+        return "\(p.done) of \(p.total) · \(Format.time(p.seconds)) of audio" + (p.eta.map { " · about \(Format.time($0)) left" } ?? "")
+    }
 }
 
-// MARK: - Pieces
+// MARK: - The two choices
 
-struct DocumentCard: View {
-    @Environment(AppModel.self) private var model
-    let doc: SourceDocument
+private struct StageChip: View {
+    let label: String
+    let value: String
 
     var body: some View {
-        @Bindable var model = model
-        Section {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: doc.isPDF ? "doc.text.fill" : (doc.method != nil ? "globe" : "text.alignleft"))
-                    .font(.title2).foregroundStyle(Color.accentColor).frame(width: 28)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(doc.name).font(.headline).lineLimit(2)
-                    Text(meta).font(.caption).foregroundStyle(.secondary)
-                    Text(doc.preview).font(.callout).foregroundStyle(.secondary).lineLimit(3).padding(.top, 2)
-                }
-                Spacer(minLength: 0)
-                Button { model.clearDocument() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
-                    .buttonStyle(.plain).help("Remove")
-            }
-            .padding(.vertical, 2)
-        } header: {
-            Text("Document")
+        HStack(spacing: 6) {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).fontWeight(.medium).lineLimit(1).truncationMode(.middle).frame(maxWidth: 190)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
         }
-        if doc.isPDF { PageSelectionSection(doc: doc) }
-    }
-
-    private var meta: String {
-        let mins = Double(doc.words) / (165 * model.speed)
-        var s = (doc.isPDF ? "\(doc.selection.count) of \(doc.pages) pages · " : "")
-            + "\(doc.words.formatted()) words · about \(Format.time(mins * 60)) of audio"
-        if let m = doc.method { s += " · via \(m)" }
-        return s
+        .font(.callout)
+        .padding(.horizontal, 4)
+        .fixedSize()
     }
 }
 
-/// Which pages of the PDF get narrated: typed ranges, the chapter list, or the page picker window.
-/// Everything below — word count, preview, the reader — follows this selection.
-struct PageSelectionSection: View {
+/// "Read: Chapters 2–3 ▾": what to read, with the chapters, page ranges, the page picker window and
+/// saving the chosen pages as a PDF all in its popover.
+private struct PagesChip: View {
     @Environment(AppModel.self) private var model
     let doc: SourceDocument
-    @State private var showChapters = true
+    @State private var open = false
+
+    var body: some View {
+        Button { open.toggle() } label: { StageChip(label: "Read", value: summary) }
+            .glassButton()
+            .controlSize(.large)
+            .help("Choose the chapters or pages to narrate")
+            .popover(isPresented: $open, arrowEdge: .bottom) { PagesPopover(doc: doc) }
+    }
+
+    /// "All 42 pages", "Kingdom and Church", "3 chapters", "Pages 10–30".
+    private var summary: String {
+        if doc.selection.isEmpty { return "No pages" }
+        if doc.isEverythingSelected { return "All \(doc.pages) pages" }
+        let whole = doc.outline.filter { doc.isSelected($0) }
+        let top = whole.filter { e in !whole.contains { o in o.id != e.id && o.level < e.level && o.pages.contains(e.first) && o.pages.contains(e.last) } }
+        var covered = IndexSet()
+        for e in top { covered.insert(integersIn: e.pages) }
+        if !top.isEmpty, covered == doc.selection {
+            return top.count == 1 ? top[0].title : "\(top.count) chapters"
+        }
+        return (doc.selection.count == 1 ? "Page " : "Pages ") + SourceDocument.rangesText(doc.selection, dash: "–")
+    }
+}
+
+private struct PagesPopover: View {
+    @Environment(AppModel.self) private var model
+    let doc: SourceDocument
 
     var body: some View {
         @Bindable var model = model
-        Section {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("What to read").font(.headline)
+                Spacer()
+                if !doc.isEverythingSelected {
+                    Button("Select All") { model.selectAllPages() }.buttonStyle(.link)
+                }
+            }
+
+            if !doc.outline.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(doc.outlineSource == "bookmarks" ? "Chapters" : "Chapters (found from headings)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ChapterList(doc: doc, maxHeight: 260)
+                }
+                Divider()
+            }
+
             HStack(spacing: 8) {
+                Text("Pages")
                 TextField("Pages", text: $model.rangesText, prompt: Text("e.g. 6-13, 24-50"))
                     .textFieldStyle(.roundedBorder).labelsHidden()
                     .onSubmit { model.applyRanges() }
-                    .help("Page ranges to narrate, separated by commas. Leave empty for the whole file.")
-                Button("Apply") { model.applyRanges() }
-                    .disabled(model.rangesText == doc.rangesText)
+                    .help("Page ranges to narrate, separated by commas. Press Return to apply; leave empty for the whole file.")
                 Button { model.openPagePicker() } label: { Label("Choose Pages…", systemImage: "doc.text.magnifyingglass") }
-                    .help("Flip through the PDF and mark the pages to narrate")
-            }
-            .controlSize(.small)
-
-            Toggle(isOn: $model.skipNotes) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Skip page numbers & footnotes")
-                    Text(model.skipNotes
-                         ? (doc.skippedWords > 0 ? "Leaving out \(doc.skippedWords.formatted()) words of notes, page numbers and running heads"
-                                                 : "Nothing to leave out on these pages")
-                         : "Everything on the page is read, notes included")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .help("Footnotes, the little note numbers in the text, page numbers and running headers are detected from the layout and left out of the narration")
-
-            if !doc.outline.isEmpty {
-                DisclosureGroup(isExpanded: $showChapters) {
-                    ChapterList(doc: doc, maxHeight: 280)
-                } label: {
-                    HStack {
-                        Text(doc.outlineSource == "bookmarks" ? "Chapters" : "Chapters (detected from headings)")
-                        Spacer()
-                        Text("\(doc.outline.filter(doc.isSelected).count) of \(doc.outline.count) selected")
-                            .foregroundStyle(.secondary).monospacedDigit()
-                    }
-                }
+                    .help("Flip through the PDF and mark the pages to narrate (⇧⌘P)")
             }
 
             if !doc.isEverythingSelected, !doc.selection.isEmpty {
-                SavePagesRow(pages: doc.selection.count)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        } header: {
-            HStack {
-                Text("Pages to narrate")
-                Spacer()
-                Text(doc.selectionSummary).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.middle)
-                if !doc.isEverythingSelected {
-                    Button("All") { model.selectAllPages() }.buttonStyle(.link).font(.caption)
+                Divider()
+                HStack(spacing: 8) {
+                    Text("Only need the pages? Save them as a PDF of their own, with or without narrating them.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button { model.savePagesAsPDF() } label: {
+                        ZStack {
+                            Text("Save as PDF…").opacity(model.isSavingPDF ? 0 : 1)
+                            if model.isSavingPDF { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .disabled(model.isSavingPDF)
+                    .help("Save only the chosen pages as a new PDF (⇧⌘S)")
                 }
             }
         }
-        .animation(.snappy, value: doc.isEverythingSelected || doc.selection.isEmpty)
+        .controlSize(.small)
+        .padding(16)
+        .frame(width: 400)
+        .onDisappear { if model.rangesText != doc.rangesText { model.applyRanges() } }
     }
 }
 
-/// Only want a chapter or two, not to hear them? Save just those pages as a PDF.
-struct SavePagesRow: View {
+/// "Footnotes: Skipped ▾": whether page numbers, running heads and footnotes are read. The same
+/// kind of control as the Read chip, so the two always look alike.
+private struct FootnotesChip: View {
     @Environment(AppModel.self) private var model
-    let pages: Int
+    let doc: SourceDocument
+    @State private var open = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "doc.on.doc")
-                .font(.system(size: 15)).foregroundStyle(Color.accentColor).frame(width: 22)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Just need the pages?")
-                Text("Save the \(pages == 1 ? "chosen page" : "\(pages) chosen pages") as a PDF of their own — with or without narrating them.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .contentTransition(.numericText(value: Double(pages)))
-            }
-            Spacer(minLength: 8)
-            Button { model.savePagesAsPDF() } label: {
-                ZStack {
-                    Text("Save PDF…").opacity(model.isSavingPDF ? 0 : 1)
-                    if model.isSavingPDF { ProgressView().controlSize(.small) }
+        @Bindable var model = model
+        Button { open.toggle() } label: { StageChip(label: "Footnotes", value: model.skipNotes ? "Skipped" : "Read aloud") }
+            .glassButton()
+            .controlSize(.large)
+            .help(detail)
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("Footnotes", selection: $model.skipNotes) {
+                        Text("Skip page numbers & footnotes").tag(true)
+                        Text("Read everything on the page").tag(false)
+                    }
+                    .pickerStyle(.radioGroup).labelsHidden()
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(16)
+                .frame(width: 300)
             }
-            .controlSize(.small)
-            .disabled(model.isSavingPDF)
-            .help("Save only the selected pages as a new PDF")
-        }
-        .animation(.snappy, value: pages)
+    }
+
+    private var detail: String {
+        guard model.skipNotes else { return "Everything on the page is read, notes included." }
+        return doc.skippedWords > 0 ? "Leaving out \(doc.skippedWords.formatted()) words of notes, page numbers and running heads."
+                                    : "Nothing to leave out on these pages."
     }
 }
+
+// MARK: - Bottom line
+
+/// Where the file goes, and the way to the options that almost never change.
+private struct SaveCaption: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(where_)
+            Text("·").foregroundStyle(.quaternary)
+            SettingsLink { Text("Settings…") }.buttonStyle(.link)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private var where_: String {
+        let format = model.format.uppercased()
+        let next = model.document?.path != nil ? "next to the PDF" : "in Downloads"
+        return "Saves \(format == "WAV" ? "a" : "an") \(format) \(next)"
+    }
+}
+
+extension Format {
+    /// "1 h 05 min", "7 min", "under a minute".
+    static func duration(_ seconds: Double) -> String {
+        let m = Int((seconds / 60).rounded())
+        if m < 1 { return "under a minute" }
+        if m < 60 { return "\(m) min" }
+        return String(format: "%d h %02d min", m / 60, m % 60)
+    }
+}
+
+// MARK: - Shared pieces
 
 /// Checkbox per chapter; ticking one selects its pages, clicking its name jumps the page picker there.
 struct ChapterList: View {

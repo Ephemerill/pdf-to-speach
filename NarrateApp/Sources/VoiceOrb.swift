@@ -1,149 +1,175 @@
+import AppKit
 import SwiftUI
 
-/// Every voice as a small living orb: a slow-drifting cloud of colour that brightens and stirs
-/// when it's hovered or speaking. Each voice has its own palette, so the grid reads like a row of
-/// little personalities rather than a list of names.
+/// Every voice as a small living orb: a cloud of colour lit from a core inside it, swirling in its
+/// own way. Each voice has its own colours and its own temperament (how fast and which way it turns,
+/// how many arms its swirl has, how steady its light is, how it breathes), so a grid of orbs reads
+/// like a row of distinct characters. The orb keeps its own rhythm: it doesn't follow the pointer or
+/// react to the app, it only brightens while its own voice is speaking.
 struct VoiceOrb: View {
     let voice: Voice
     let size: CGFloat
-    let active: Bool        // hovered or previewing → livelier
-    let level: Double       // audio level 0…1 while previewing
+    let active: Bool        // its own sample is playing
+    let level: Double       // audio level 0…1 while its sample plays
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appActive = NSApp.isActive
+    @State private var appVisible = NSApp.occlusionState.contains(.visible)
 
     var body: some View {
         let p = Palette.of(voice)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            MeshGradient(width: 4, height: 4, points: points(t, phase: p.phase), colors: p.mesh, smoothsColors: true)
-                .frame(width: size, height: size)
-                // The whole body of colour turns very slowly, so even a still frame reads as liquid.
-                .rotationEffect(.degrees((t * 4 + p.phase * 40).truncatingRemainder(dividingBy: 360)))
+        // Full rate while Narrate is in front, a slow idle while it's behind other apps (still alive,
+        // but cheap on a laptop), and stopped when none of it is on screen.
+        TimelineView(.animation(minimumInterval: appActive ? 1.0 / 60 : 1.0 / 15, paused: reduceMotion || !appVisible)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
+            // Breathing is part of the temperament too: slow and deep for some, quick and shallow for others.
+            let breath = reduceMotion ? 0 : sin(t * p.style.breathRate * 2 * .pi + p.style.phase) * p.style.breathDepth
+            OrbSurface(palette: p, size: size, time: t, energy: active ? 1 : 0, level: level)
+                .scaleEffect(1 + breath)
         }
-        .modifier(OrbEnergy(energy: active ? 1 : 0, level: level))
         .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay {   // glassy sheen: a soft highlight top-left, a darker rim bottom-right
+        .overlay {   // the glass it sits in: a soft highlight top-left and a thin bright rim
             Circle().fill(
-                RadialGradient(colors: [.white.opacity(0.32), .white.opacity(0.0)],
-                               center: UnitPoint(x: 0.32, y: 0.26), startRadius: 0, endRadius: size * 0.45))
-            Circle().strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.05), .black.opacity(0.15)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                RadialGradient(colors: [.white.opacity(0.16), .white.opacity(0.0)],
+                               center: UnitPoint(x: 0.33, y: 0.24), startRadius: 0, endRadius: size * 0.38))
+            Circle().strokeBorder(   // a catch of light on the top-left edge only, never an outline
+                LinearGradient(colors: [.white.opacity(0.3), .white.opacity(0.0), .white.opacity(0.0)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: max(0.75, size / 140))
         }
-        .shadow(color: p.base.opacity(active ? 0.6 : 0.18), radius: active ? size * 0.32 : size * 0.12, y: 2)
-        .scaleEffect(active ? 1.08 + level * 0.08 : 1)
-        .animation(.spring(duration: 0.45, bounce: 0.35), value: active)
+        .clipShape(Circle())
+        // Light spilling from inside onto whatever it sits on.
+        .shadow(color: p.base.opacity(active ? 0.55 : 0.28), radius: size * (active ? 0.3 : 0.16), y: size * 0.06)
+        .scaleEffect(active ? 1.06 + level * 0.06 : 1)
+        .animation(.spring(duration: 0.45, bounce: 0.3), value: active)
         .animation(.easeOut(duration: 0.08), value: level)
-    }
-
-    /// 4×4 mesh. Corners pinned, edge points slide along their edges, and the four interior points
-    /// wander on slow Lissajous paths — that's what makes the colour look like it's pouring around.
-    /// Each voice has its own phase so a grid of orbs never moves in lock-step.
-    private func points(_ t: Double, phase: Double) -> [SIMD2<Float>] {
-        let s = t * 0.35 + phase
-        func edge(_ base: Float, _ a: Double, _ b: Double) -> Float { base + Float(0.09 * sin(s * a + b)) }
-        func inner(_ x: Double, _ y: Double, _ a: Double, _ b: Double, _ k: Double) -> SIMD2<Float> {
-            SIMD2(Float(x + 0.16 * sin(s * a + k)), Float(y + 0.16 * cos(s * b + k * 1.6)))
+        .accessibilityHidden(true)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in appActive = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in appActive = false }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeOcclusionStateNotification)) { _ in
+            appVisible = NSApp.occlusionState.contains(.visible)
         }
-        return [
-            [0, 0], [edge(0.33, 0.7, 0.3), 0], [edge(0.67, 0.5, 2.0), 0], [1, 0],
-            [0, edge(0.33, 0.9, 2.1)], inner(0.33, 0.33, 0.8, 0.6, phase), inner(0.67, 0.33, 0.55, 0.85, phase + 2), [1, edge(0.33, 0.6, 4.0)],
-            [0, edge(0.67, 0.8, 1.1)], inner(0.33, 0.67, 0.65, 0.9, phase + 4), inner(0.67, 0.67, 0.9, 0.5, phase + 6), [1, edge(0.67, 0.7, 5.2)],
-            [0, 1], [edge(0.33, 0.6, 3.3), 1], [edge(0.67, 0.8, 0.9), 1], [1, 1],
-        ]
     }
 }
 
-/// Animatable bridge so "active" and the audio level fade smoothly instead of snapping.
-private struct OrbEnergy: ViewModifier, Animatable {
+/// The orb's body. Animatable so "speaking" and the audio level fade in and out instead of snapping.
+private struct OrbSurface: View, Animatable {
+    let palette: Palette
+    let size: CGFloat
+    let time: Double
     var energy: Double
     var level: Double
+
     var animatableData: AnimatablePair<Double, Double> {
         get { AnimatablePair(energy, level) }
         set { energy = newValue.first; level = newValue.second }
     }
-    func body(content: Content) -> some View {
-        content
-            .saturation(1 + energy * 0.25 + level * 0.3)
-            .brightness(energy * 0.05 + level * 0.12)
+
+    var body: some View {
+        if OrbShader.available {
+            let s = palette.style
+            Rectangle()
+                .frame(width: size, height: size)
+                .colorEffect(OrbShader.library.voiceOrb(
+                    .float2(size, size), .float(time),
+                    .color(palette.deep), .color(palette.base), .color(palette.light), .color(palette.cloud),
+                    .float4(s.spin, s.twist, s.arms, s.grain),
+                    .float4(s.warp, s.pulse, s.glow, s.phase),
+                    .float4(s.flicker, s.wander, s.haze, 0),
+                    .float4(energy, level, 0, 0)))
+        } else {
+            // No compiled shader in the bundle (a build without Metal): a mesh gradient stand-in.
+            MeshGradient(width: 3, height: 3, points: [
+                [0, 0], [0.5, 0], [1, 0],
+                [0, 0.5], [Float(0.5 + 0.15 * sin(time * 0.4 + palette.style.phase)), Float(0.45 + 0.15 * cos(time * 0.3))], [1, 0.5],
+                [0, 1], [0.5, 1], [1, 1]],
+                colors: [palette.light, palette.cloud, palette.light,
+                         palette.base, palette.cloud, palette.base,
+                         palette.deep, palette.base, palette.deep])
+                .frame(width: size, height: size)
+                .saturation(1 + energy * 0.25 + level * 0.3)
+                .brightness(energy * 0.05 + level * 0.12)
+        }
     }
 }
 
-/// A colour personality per voice: base tone, a lighter tint, a near-white cloud and a deep shade.
+enum OrbShader {
+    static let library = ShaderLibrary.default
+    /// build.sh compiles NarrateApp/Shaders/*.metal into Contents/Resources/default.metallib.
+    static let available = Bundle.main.url(forResource: "default", withExtension: "metallib") != nil
+}
+
+/// How a voice's orb behaves: its swirl, its light and its breathing.
+struct OrbStyle {
+    var spin: Double        // turns per unit time; negative turns the other way
+    var twist: Double       // how tightly the swirl winds toward the core
+    var arms: Double        // spiral arms
+    var grain: Double       // cloud scale: low = big soft billows, high = fine busy texture
+    var warp: Double        // how much the cloud folds over itself
+    var pulse: Double       // how fast the inner light swells
+    var glow: Double        // how bright the core is
+    var flicker: Double     // 0 steady … 1 guttering
+    var wander: Double      // how far the core roams
+    var haze: Double        // 0 crisp cloud … 1 soft even glow
+    var breathRate: Double  // breaths per second
+    var breathDepth: Double // scale change per breath
+    var phase: Double       // so no two orbs move in step
+}
+
+/// A colour personality per voice (base tone, lighter tint, near-white cloud, deep shade) plus its temperament.
 struct Palette {
     let base: Color, light: Color, cloud: Color, deep: Color
-    let phase: Double
-
-    /// Row-major 4×4 colours: a bright cloud pooled near the top, deep tones settling at the bottom.
-    var mesh: [Color] {
-        [light, cloud, cloud, light,
-         base,  light, cloud, base,
-         base,  base,  light, deep,
-         deep,  base,  deep,  deep]
-    }
+    let style: OrbStyle
 
     static func of(_ v: Voice) -> Palette { all[v.id] ?? all["af_heart"]! }
 
-    private static func p(_ base: UInt32, _ light: UInt32, _ cloud: UInt32, _ deep: UInt32, _ phase: Double) -> Palette {
-        Palette(base: Color(hex: base), light: Color(hex: light), cloud: Color(hex: cloud), deep: Color(hex: deep), phase: phase)
+    private static func p(_ base: UInt32, _ light: UInt32, _ cloud: UInt32, _ deep: UInt32, _ style: OrbStyle) -> Palette {
+        Palette(base: Color(hex: base), light: Color(hex: light), cloud: Color(hex: cloud), deep: Color(hex: deep), style: style)
     }
+    private static func s(spin: Double, twist: Double, arms: Double, grain: Double, warp: Double, pulse: Double, glow: Double,
+                          flicker: Double = 0.1, wander: Double = 0.08, haze: Double = 0, breath: Double = 0.18,
+                          depth: Double = 0.012, phase: Double) -> OrbStyle {
+        OrbStyle(spin: spin, twist: twist, arms: arms, grain: grain, warp: warp, pulse: pulse, glow: glow, flicker: flicker,
+                 wander: wander, haze: haze, breathRate: breath, breathDepth: depth, phase: phase)
+    }
+
     private static let all: [String: Palette] = [
-        "af_heart":    p(0xFF6B8A, 0xFFB3C1, 0xFFF3F5, 0xE63E6D, 0.0),    // coral rose
-        "af_bella":    p(0xE255C7, 0xF7A8E5, 0xFFF0FB, 0xB02A9A, 0.9),    // orchid
-        "af_nicole":   p(0x9B8CFF, 0xCFC7FF, 0xF6F4FF, 0x6E5BE0, 1.8),    // lavender
-        "bf_emma":     p(0x3FB8A8, 0xA8E5DC, 0xF0FFFC, 0x1F8C80, 2.7),    // sage teal
-        "af_aoede":    p(0x3D9BFF, 0xA9D4FF, 0xFFFFFF, 0x1466E0, 3.6),    // sky
-        "af_kore":     p(0x4FD4A0, 0xB3F0D6, 0xF2FFF8, 0x2AA878, 4.5),    // mint
-        "af_sarah":    p(0xFFB347, 0xFFD9A0, 0xFFF8EC, 0xF08C1A, 5.4),    // peach gold
-        "am_fenrir":   p(0x4C4CFF, 0x9C9CFF, 0xEDEDFF, 0x2A2AB8, 6.3),    // indigo
-        "am_michael":  p(0x5A8FCC, 0xA9C8EA, 0xF0F5FC, 0x365F99, 7.2),    // steel blue
-        "am_puck":     p(0xA8E63D, 0xD5F59A, 0xF8FFEB, 0x78B317, 8.1),    // lime
-        "bf_isabella": p(0xB060C8, 0xDCB0E8, 0xFBF0FF, 0x7E3A96, 9.0),    // plum
-        "bm_george":   p(0x3A5BA0, 0x9DB4E0, 0xF3EAD3, 0x1F3670, 9.9),    // navy & cream
-        "bm_fable":    p(0xF2953A, 0xFFC98F, 0xFFF5E8, 0xC46A15, 10.8),   // amber
-        "am_echo":     p(0x4B7C8C, 0x98BEC9, 0xEAF4F7, 0x2C5461, 11.7),   // slate
-        "bm_lewis":    p(0xC4553A, 0xE8A08C, 0xFBEDE8, 0x8E3320, 12.6),   // rust
-        "bm_daniel":   p(0x3E4E6E, 0x8C9BB8, 0xE8ECF3, 0x232D45, 13.5),   // charcoal blue
+        // Warm, natural: an easy, unhurried swirl with a steady warm heart.
+        "af_heart":    p(0xFF6B8A, 0xFFB3C1, 0xFFF3F5, 0xE63E6D, s(spin: 0.35, twist: 3.0, arms: 2, grain: 1.6, warp: 0.9, pulse: 0.6, glow: 1.0, phase: 0.0)),
+        // Bright, expressive: quick, three-armed, sparkling.
+        "af_bella":    p(0xE255C7, 0xF7A8E5, 0xFFF0FB, 0xB02A9A, s(spin: 0.75, twist: 4.5, arms: 3, grain: 2.3, warp: 1.3, pulse: 1.3, glow: 1.25, flicker: 0.25, wander: 0.12, breath: 0.3, phase: 0.9)),
+        // Soft, intimate: a slow haze with barely any structure.
+        "af_nicole":   p(0x9B8CFF, 0xCFC7FF, 0xF6F4FF, 0x6E5BE0, s(spin: 0.16, twist: 2.0, arms: 1, grain: 1.1, warp: 0.6, pulse: 0.35, glow: 0.85, flicker: 0.0, wander: 0.05, haze: 0.45, breath: 0.1, depth: 0.018, phase: 1.8)),
+        // Calm British narrator: turns the other way, composed and even.
+        "bf_emma":     p(0x3FB8A8, 0xA8E5DC, 0xF0FFFC, 0x1F8C80, s(spin: -0.24, twist: 2.5, arms: 2, grain: 1.4, warp: 0.7, pulse: 0.4, glow: 0.95, flicker: 0.03, wander: 0.05, breath: 0.13, phase: 2.7)),
+        // Clear and even: many fine, regular arms; clean light.
+        "af_aoede":    p(0x3D9BFF, 0xA9D4FF, 0xFFFFFF, 0x1466E0, s(spin: 0.3, twist: 1.5, arms: 4, grain: 1.8, warp: 0.45, pulse: 0.5, glow: 1.1, flicker: 0.02, wander: 0.04, phase: 3.6)),
+        // Crisp, slightly formal: tight five-armed geometry, little wandering.
+        "af_kore":     p(0x4FD4A0, 0xB3F0D6, 0xF2FFF8, 0x2AA878, s(spin: -0.4, twist: 1.2, arms: 5, grain: 2.6, warp: 0.35, pulse: 0.7, glow: 1.0, flicker: 0.04, wander: 0.03, breath: 0.2, depth: 0.008, phase: 4.5)),
+        // Friendly and light: bouncy, bright, easy-going.
+        "af_sarah":    p(0xFFB347, 0xFFD9A0, 0xFFF8EC, 0xF08C1A, s(spin: 0.5, twist: 3.5, arms: 2, grain: 1.7, warp: 1.0, pulse: 0.95, glow: 1.2, flicker: 0.12, wander: 0.11, breath: 0.26, phase: 5.4)),
+        // Deep, steady: a heavy, slow vortex with a low glow.
+        "am_fenrir":   p(0x4C4CFF, 0x9C9CFF, 0xEDEDFF, 0x2A2AB8, s(spin: 0.2, twist: 4.2, arms: 3, grain: 1.3, warp: 0.8, pulse: 0.3, glow: 0.78, flicker: 0.02, wander: 0.04, breath: 0.09, depth: 0.016, phase: 6.3)),
+        // Neutral newsreader: measured and unremarkable on purpose.
+        "am_michael":  p(0x5A8FCC, 0xA9C8EA, 0xF0F5FC, 0x365F99, s(spin: -0.3, twist: 2.0, arms: 2, grain: 1.5, warp: 0.6, pulse: 0.5, glow: 0.9, flicker: 0.05, wander: 0.05, phase: 7.2)),
+        // Youthful, energetic: fast, restless, all over the place.
+        "am_puck":     p(0xA8E63D, 0xD5F59A, 0xF8FFEB, 0x78B317, s(spin: 1.0, twist: 5.0, arms: 4, grain: 2.4, warp: 1.5, pulse: 1.7, glow: 1.3, flicker: 0.35, wander: 0.2, breath: 0.42, depth: 0.016, phase: 8.1)),
+        // Measured British: three slow, deliberate arms.
+        "bf_isabella": p(0xB060C8, 0xDCB0E8, 0xFBF0FF, 0x7E3A96, s(spin: 0.25, twist: 2.2, arms: 3, grain: 1.6, warp: 0.7, pulse: 0.45, glow: 0.95, flicker: 0.04, wander: 0.06, breath: 0.14, phase: 9.0)),
+        // Classic British narrator: a stately counter-swirl.
+        "bm_george":   p(0x3A5BA0, 0x9DB4E0, 0xF3EAD3, 0x1F3670, s(spin: -0.22, twist: 3.0, arms: 2, grain: 1.4, warp: 0.8, pulse: 0.4, glow: 0.9, flicker: 0.06, wander: 0.06, breath: 0.12, phase: 9.9)),
+        // Storyteller: a fireside glow that flickers and drifts.
+        "bm_fable":    p(0xF2953A, 0xFFC98F, 0xFFF5E8, 0xC46A15, s(spin: 0.45, twist: 4.2, arms: 2, grain: 1.9, warp: 1.2, pulse: 0.8, glow: 1.15, flicker: 0.4, wander: 0.12, breath: 0.2, phase: 10.8)),
+        // Relaxed baritone: big lazy billows, barely turning.
+        "am_echo":     p(0x4B7C8C, 0x98BEC9, 0xEAF4F7, 0x2C5461, s(spin: -0.15, twist: 2.8, arms: 1, grain: 1.1, warp: 0.9, pulse: 0.3, glow: 0.8, flicker: 0.03, wander: 0.07, haze: 0.2, breath: 0.08, depth: 0.016, phase: 11.7)),
+        // Gruff, characterful: coarse, churning texture and an uneven light.
+        "bm_lewis":    p(0xC4553A, 0xE8A08C, 0xFBEDE8, 0x8E3320, s(spin: 0.55, twist: 3.2, arms: 3, grain: 3.0, warp: 1.6, pulse: 1.0, glow: 1.0, flicker: 0.55, wander: 0.1, breath: 0.22, phase: 12.6)),
+        // Low and quiet: the slowest, dimmest, most still.
+        "bm_daniel":   p(0x3E4E6E, 0x8C9BB8, 0xE8ECF3, 0x232D45, s(spin: 0.11, twist: 1.8, arms: 2, grain: 1.2, warp: 0.5, pulse: 0.25, glow: 0.65, flicker: 0.0, wander: 0.03, haze: 0.15, breath: 0.07, depth: 0.01, phase: 13.5)),
     ]
 }
 
 extension Color {
     init(hex: UInt32) {
         self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
-    }
-}
-
-/// The voice row on the setup screen: the chosen voice as a living orb; click for the full picker.
-struct VoiceRow: View {
-    @Environment(AppModel.self) private var model
-    @State private var hoveringOrb = false
-
-    var body: some View {
-        @Bindable var model = model
-        let voice = Voice.named(model.voiceID)
-        let playing = model.samplePlayer.playingID == voice.id
-        HStack(spacing: 14) {
-            VoiceOrb(voice: voice, size: 44, active: hoveringOrb || playing, level: playing ? model.samplePlayer.level : 0)
-                .onHover { inside in hoveringOrb = inside; model.hoverPreview(voice.id, inside) }
-                .help("Hover to hear \(voice.name)")
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(voice.name).fontWeight(.semibold)
-                    Text(voice.accent == "US" ? "American" : "British").font(.caption2).foregroundStyle(.tertiary)
-                    GradeBadge(grade: voice.grade)
-                }
-                Text(voice.note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Text("Change").font(.callout).foregroundStyle(Color.accentColor)
-            Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
-        .onTapGesture { model.showVoicePicker.toggle() }
-        .popover(isPresented: $model.showVoicePicker, arrowEdge: .bottom) {
-            VoicePicker(selected: model.voiceID, onChoose: { model.voiceID = $0 }) { model.showVoicePicker = false }
-        }
     }
 }
 
@@ -166,7 +192,7 @@ struct VoicePicker: View {
                     let loading = model.loadingSampleID == voice.id
                     VStack(spacing: 8) {
                         ZStack {
-                            VoiceOrb(voice: voice, size: 72, active: hovered == voice.id || playing,
+                            VoiceOrb(voice: voice, size: 72, active: playing,
                                      level: playing ? model.samplePlayer.level : 0)
                             if loading { ProgressView().controlSize(.small) }
                         }

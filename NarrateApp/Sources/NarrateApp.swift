@@ -46,6 +46,10 @@ struct NarrateApp: App {
             }
         }
 
+        Settings {
+            SettingsView().environment(model)
+        }
+
         Window("Narrate Browser", id: "browser") {
             BrowserWindow().environment(model)
         }
