@@ -20,11 +20,18 @@ final class Player {
         return t.offsets[currentChunk] + within
     }
     var duration: Double { timeline?.duration ?? 0 }
-    var rate: Float = 1 {
-        didSet { if isPlaying, !isWaiting { queue.rate = rate } }
+    /// Playback speed, remembered between launches. Anything from 0.25× to 100× plays: AVPlayer
+    /// keeps up well past the 32× its pitch algorithm is documented for (speech turns to chirps,
+    /// but the read-along keeps pace). Beyond what's been generated it simply waits for the next part.
+    var rate: Float = {
+        let r = UserDefaults.standard.float(forKey: "playbackRate")
+        return r > 0 ? min(Speed.typedRange.upperBound, max(Speed.typedRange.lowerBound, r)) : 1
+    }() {
+        didSet {
+            UserDefaults.standard.set(rate, forKey: "playbackRate")
+            if isPlaying, !isWaiting { queue.rate = rate }
+        }
     }
-
-    static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
 
     /// The app hooks this up to `prioritize` on the engine.
     var onNeedChunk: ((Int) -> Void)?

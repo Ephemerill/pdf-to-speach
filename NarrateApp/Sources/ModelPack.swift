@@ -5,9 +5,8 @@ import os
 private let hlog = Logger(subsystem: "com.narrate.app", category: "models")
 
 /// A set of model files fetched in the background while the app stays fully usable — the Kokoro
-/// voices on first launch (~340 MB), and the high quality Fish Audio S2 Pro model (~6.7 GB) once
-/// the user picks High Quality. Downloads resume where they left off, across pauses and relaunches
-/// (HTTP ranges into `.part` files), and a pack can be deleted again.
+/// voices on first launch (~340 MB). Downloads resume where they left off, across pauses and
+/// relaunches (HTTP ranges into `.part` files), and a pack can be deleted again.
 @Observable @MainActor
 final class ModelPack {
     enum State: Equatable {
@@ -24,16 +23,6 @@ final class ModelPack {
     static func kokoro(in dir: URL) -> ModelPack {
         ModelPack(dir: dir, base: URL(string: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/")!,
                   files: [("kokoro-v1.0.onnx", 325_505_369), ("voices-v1.0.bin", 28_214_398)])
-    }
-
-    /// Fish Audio S2 Pro, int8 for MLX. Pinned to one revision of the conversion, so a changed
-    /// upload can never surprise anyone.
-    static func fish(in dir: URL) -> ModelPack {
-        ModelPack(dir: dir, base: URL(string: "https://huggingface.co/mlx-community/fishaudio-s2-pro-8bit-mlx/resolve/4e9863f2915d6df6dcde5b6d7e1a351bddbc5986/")!,
-                  files: [("config.json", 1_077), ("tokenizer.json", 12_217_872), ("tokenizer_config.json", 860_832),
-                          ("special_tokens_map.json", 101_864), ("chat_template.jinja", 4_116), ("LICENSE.md", 10_360),
-                          ("codec-mlx/config.json", 146), ("codec-mlx/model.safetensors", 1_874_070_622),
-                          ("model.safetensors", 4_847_255_597)])
     }
 
     let dir: URL
@@ -156,15 +145,12 @@ final class ModelPack {
         for f in files {
             try? fm.removeItem(at: path(f.name)); try? fm.removeItem(at: path(f.name + ".part"))
         }
-        for sub in [dir.appendingPathComponent("codec-mlx"), dir] where (try? fm.contentsOfDirectory(atPath: sub.path))?.isEmpty == true {
+        for sub in [dir] where (try? fm.contentsOfDirectory(atPath: sub.path))?.isEmpty == true {
             try? fm.removeItem(at: sub)
         }
         refresh()
         hlog.info("deleted")
     }
-
-    /// What it takes on disk right now (for the Options row).
-    var diskBytes: Int64 { received }
 
     struct Failure: LocalizedError {
         let message: String
@@ -174,7 +160,7 @@ final class ModelPack {
 }
 
 /// Streams one URL into a file from the file's current length onwards (`Range: bytes=n-`), so a
-/// 4.8 GB file survives pauses, lost connections and relaunches without starting over.
+/// big file survives pauses, lost connections and relaunches without starting over.
 private final class RangeFetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let url: URL
     private let file: URL

@@ -7,12 +7,6 @@ runs on your machine. No accounts, no API keys, nothing leaves the Mac.
 - **Speech:** [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) via ONNX — the best-sounding
   open TTS model that runs comfortably on a laptop (≈5× faster than real time on Apple Silicon).
   16 curated English voices (US/UK, graded by quality) with instant samples.
-- **High Quality (optional):** [Fish Audio S2 Pro](https://huggingface.co/fishaudio/s2-pro) on Apple's
-  MLX (int8, via [mlx-speech](https://github.com/appautomaton/mlx-speech)'s model code with Narrate's
-  own batched, GPU-side generation loop — ~2× real time on an M2 Pro, ~20 s to first audio, ~8 GB of
-  memory while speaking). Every voice has a high quality twin: S2 Pro
-  clones a short Kokoro reading of that voice and speaks with its own prosody. The 6.7 GB model is only
-  downloaded when High Quality is chosen. Fish Audio Research License: free for personal/non-commercial use.
 - **OCR:** macOS Vision — reads page scans (JSTOR's reader), screenshots, anything on screen.
 - **Output:** MP3 (default), M4A or WAV, saved next to the PDF (or in `~/Downloads`), plus a
   `.narrate.json` sidecar so you can drop the audio file back on the app later and resume read-along.
@@ -79,20 +73,22 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    then scroll-and-screenshot → OCR. Running headers, page numbers and footnotes are stripped.
 4. Pick a voice: click the voice row (or ⇧⌘V) for a grid of sixteen colour orbs, one per voice —
    hover one to hear it, click to choose. Previews are instant because samples are rendered once in
-   the background and cached. **Standard / High Quality** sits under the voice; choosing High Quality
-   downloads its model in the background (progress in the toolbar and the voice section, pausable,
-   resumable; *Options ▸ High quality ▸ Delete…* frees the space again). Speed and format live under
+   the background and cached. Speed and format live under
    *Options* (1× MP3 by default; your choices are remembered). **Generate Audiobook** (⌘↩).
    For PDFs, *Skip page numbers & footnotes* (on by default) leaves out page numbers, running heads,
    footnotes and the note marks in the text, detected from the page layout.
+   Only want a chapter or two as a file, not read aloud? With some pages chosen, **Save PDF…** under
+   *Pages to narrate* (or *File ▸ Save Pages as PDF…*, ⇧⌘S) writes just those pages as a new PDF,
+   with bookmarks for the chapters in it — before narrating, or from *Export* in the reader while it runs.
 5. The reader opens as soon as the first chunk is synthesized and plays while the rest generates in
    the background. Skip anywhere — the engine synthesizes that part next, then fills in the gaps.
    The finished file (and its sidecar) is written once everything is done.
-6. Change voice (or quality) mid-book from the voice button at the left of the player: the new voice
-   is generated from where you are and takes over at the next pause (a couple of seconds for standard
-   voices, about half a minute for High Quality); the rest is redone in the background and the finished file is the new voice's.
-   Click any word to jump there; `space` play/pause, `←`/`→` skip 10 s, `↑`/`↓` paragraphs; playback
-   speed 0.75–3×. The text follows the narration; scroll and it steps aside until the spoken word
+6. Change voice mid-book from the voice button at the left of the player: the new voice
+   is generated from where you are and takes over at the next pause (a couple of seconds); the rest
+   is redone in the background and the finished file is the new voice's.
+   Click any word to jump there; `space` play/pause, `←`/`→` skip 10 s, `↑`/`↓` paragraphs. The speed
+   button opens a 1–3× slider that clicks into place every 0.5×; click the number in it to type any
+   speed from 0.25× to 100×. The text follows the narration; scroll and it steps aside until the spoken word
    comes back into view.
 7. To carry on listening on your phone: **AirDrop** in the toolbar (⇧⌘D) sends the MP3 straight to
    your iPhone or iPad, **Share** offers Messages/Mail/Notes etc., and **Export ▸ Save a Copy…**
@@ -117,9 +113,11 @@ NarrateApp/Sources/
   Article.swift                 Reader-style article extraction (runs in the page as JS)
   Capture.swift                 page images / article text / screenshots → Vision OCR → paragraphs
   Engine.swift                  JSON-lines bridge to the Python engine subprocess
-  ModelPack.swift               background, resumable model downloads (Kokoro; Fish S2 Pro on demand)
-  QualityViews.swift            Standard/High Quality picker, download status, reader voice switcher
-  Player.swift                  AVAudioPlayer wrappers
+  ModelPack.swift               background, resumable model downloads (the Kokoro voices)
+  VoiceViews.swift              voice download status, reader voice switcher
+  SpeedControl.swift            the player's speed button + slider/type-in popover
+  PDFTrim.swift                 Save Pages as PDF (PDFKit)
+  Player.swift                  AVPlayer-based streaming player + voice sample player
   Models.swift                  voices, documents, narration + sidecar format
   Glass.swift                   Liquid Glass (macOS 26) / material (macOS 15) styling helpers
   VoiceOrb.swift                animated voice orbs, the voice row and the picker popover
@@ -127,7 +125,6 @@ NarrateApp/Sources/
 NarrateApp/Resources/           Info.plist, icon generator
 engine/narrate_engine.py        the Python side: stdin/stdout JSON server (streams chunks, honours skip-ahead)
 engine/narrate/tts.py           Kokoro engine, chunking, word timings, encoding
-engine/narrate/fish.py          Fish Audio S2 Pro (high quality) on MLX: voice references, estimated word timings
 engine/narrate/pdf_text.py      PDF text extraction (per page) + cleanup + footnote/page-number detection + chapter outline
 release.sh                      signed + notarized release, GitHub Release, Sparkle appcast
 legacy/                         the original pywebview version (kept for reference)

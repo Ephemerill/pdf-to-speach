@@ -36,7 +36,6 @@ struct HomeView: View {
                 Section("Voice") {
                     VoicesDownloadStatus()
                     VoiceRow()
-                    QualityPicker()
                 }
 
                 // 1× MP3 is what nearly everyone wants, so these stay folded away until needed.
@@ -52,7 +51,6 @@ struct HomeView: View {
                             ForEach(model.formats, id: \.self) { Text($0.uppercased()).tag($0) }
                         }
                         .pickerStyle(.segmented).frame(maxWidth: 220)
-                        HQStorageRow()
                         LabeledContent("Updates") {
                             HStack(spacing: 12) {
                                 @Bindable var updater = model.updater
@@ -84,7 +82,6 @@ struct HomeView: View {
             model.open(urls); return true
         } isTargeted: { isDropTargeted = $0 }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { HQDownloadChip() }
             ToolbarItem(placement: .primaryAction) { StatusPill(status: model.status) }
         }
         .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, 100) }
@@ -329,6 +326,11 @@ struct PageSelectionSection: View {
                     }
                 }
             }
+
+            if !doc.isEverythingSelected, !doc.selection.isEmpty {
+                SavePagesRow(pages: doc.selection.count)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         } header: {
             HStack {
                 Text("Pages to narrate")
@@ -339,6 +341,37 @@ struct PageSelectionSection: View {
                 }
             }
         }
+        .animation(.snappy, value: doc.isEverythingSelected || doc.selection.isEmpty)
+    }
+}
+
+/// Only want a chapter or two, not to hear them? Save just those pages as a PDF.
+struct SavePagesRow: View {
+    @Environment(AppModel.self) private var model
+    let pages: Int
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.on.doc")
+                .font(.system(size: 15)).foregroundStyle(Color.accentColor).frame(width: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Just need the pages?")
+                Text("Save the \(pages == 1 ? "chosen page" : "\(pages) chosen pages") as a PDF of their own — with or without narrating them.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .contentTransition(.numericText(value: Double(pages)))
+            }
+            Spacer(minLength: 8)
+            Button { model.savePagesAsPDF() } label: {
+                ZStack {
+                    Text("Save PDF…").opacity(model.isSavingPDF ? 0 : 1)
+                    if model.isSavingPDF { ProgressView().controlSize(.small) }
+                }
+            }
+            .controlSize(.small)
+            .disabled(model.isSavingPDF)
+            .help("Save only the selected pages as a new PDF")
+        }
+        .animation(.snappy, value: pages)
     }
 }
 

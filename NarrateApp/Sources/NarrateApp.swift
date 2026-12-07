@@ -29,6 +29,9 @@ struct NarrateApp: App {
                     .disabled(model.showReader)
             }
             CommandGroup(after: .saveItem) {
+                Button("Save Pages as PDF…") { model.savePagesAsPDF() }.keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(model.pdfExtract?.isTrimmed != true || model.isSavingPDF)
+                Divider()
                 Button("AirDrop Audio to Phone…") { model.airDrop() }.keyboardShortcut("d", modifiers: [.command, .shift])
                     .disabled(model.narration == nil)
                 Button("Export Audio Copy…") { model.exportCopy() }.keyboardShortcut("e", modifiers: [.command, .shift])

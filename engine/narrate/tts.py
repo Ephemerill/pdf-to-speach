@@ -263,7 +263,7 @@ def synth_chunks(backend, plan: list[dict], ks: list[int], voice_id: str, speed:
 def synth_chunk(backend, plan: list[dict], k: int, voice_id: str, speed: float) -> tuple[np.ndarray, list[Word]]:
     """Audio for chunk k with its leading pause baked in (so concatenating chunks in order is the
     final narration), plus word timings relative to the chunk start. `backend` is the Kokoro
-    `Engine` or the high quality `fish.FishEngine` — anything with `sample_rate` and `synth_timed`."""
+    `Engine` — anything with `sample_rate` and `synth_timed`."""
     audio, timed = backend.synth_timed(plan[k]["text"], voice_id, speed)
     return _finish_chunk(backend, plan, k, audio, timed)
 

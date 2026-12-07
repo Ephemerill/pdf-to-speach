@@ -18,7 +18,6 @@ struct ReaderView: View {
                 Button { model.closeReader() } label: { Label("New Document", systemImage: "chevron.left") }
                     .help(model.isGenerating ? "Stop and go back" : "Back to start")
             }
-            ToolbarItem(placement: .primaryAction) { HQDownloadChip() }
             ToolbarItemGroup(placement: .primaryAction) {
                 let done = model.narration != nil
                 let waiting = "Available once the audiobook is finished"
@@ -34,14 +33,24 @@ struct ReaderView: View {
                 } else {
                     Button {} label: { Label("Share", systemImage: "square.and.arrow.up") }.help(waiting).disabled(true)
                 }
+                let pdf = model.pdfExtract?.isTrimmed == true ? model.pdfExtract : nil
                 Menu {
-                    Button("Save a Copy…") { model.exportCopy() }
-                    Button("Show in Finder") { model.revealInFinder() }
+                    Section(done ? "Audio" : "Audio — once it's finished") {
+                        Button("Save a Copy…") { model.exportCopy() }.disabled(!done)
+                        Button("Show in Finder") { model.revealInFinder() }.disabled(!done)
+                    }
+                    if let pdf {
+                        Section("PDF") {
+                            Button("Save \(pdf.pages.count == 1 ? "This Page" : "These \(pdf.pages.count) Pages") as PDF…") { model.savePagesAsPDF() }
+                                .disabled(model.isSavingPDF)
+                        }
+                    }
                 } label: {
                     Label("Export", systemImage: "arrow.down.document")
                 }
-                .help(done ? "Export the audio file" : waiting)
-                .disabled(!done)
+                .help(done ? "Export the audio file" + (pdf != nil ? ", or the pages as a PDF" : "")
+                           : pdf != nil ? "Save the narrated pages as a PDF now; the audio once it's finished" : waiting)
+                .disabled(!done && pdf == nil)
             }
         }
         .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, PlayerBar.height + 28) }
@@ -135,17 +144,7 @@ struct PlayerBar: View {
                     }
                     .help("You can listen while the rest is generated. Skipping ahead generates that part next.")
                 }
-                Menu {
-                    ForEach(Player.rates, id: \.self) { r in
-                        Button { player.rate = r } label: {
-                            if player.rate == r { Label(rateLabel(r), systemImage: "checkmark") } else { Text(rateLabel(r)) }
-                        }
-                    }
-                } label: {
-                    Text(rateLabel(player.rate)).monospacedDigit()
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("Playback speed")
+                SpeedButton()
             }
             .frame(maxWidth: 240, alignment: .trailing)
         }
@@ -155,8 +154,6 @@ struct PlayerBar: View {
         .glassPanel(cornerRadius: 24)
         .padding(.horizontal, 16).padding(.bottom, 16)
     }
-
-    private func rateLabel(_ r: Float) -> String { (r == r.rounded() ? String(Int(r)) : String(format: "%.2g", r)) + "×" }
 
     private func transport(_ symbol: String, size: CGFloat, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

@@ -120,7 +120,7 @@ if [[ ! -f "$PYDIR/.deps-ok" ]] || [[ engine/requirements.txt -nt "$PYDIR/.deps-
   "${RUN_PY[@]}" -m pip uninstall --quiet -y pip setuptools 2>/dev/null || true
   rm -rf "$PYDIR/lib/python${PY_VER%.*}"/{test,idlelib,tkinter,turtledemo,ensurepip,lib2to3,pydoc_data} \
          "$SP"/numpy/{_core,lib,linalg,fft,random,polynomial,ma,testing}/tests \
-         "$SP"/onnxruntime/{datasets,tools} "$SP"/pymupdf/mupdf-devel "$SP"/mlx/include 2>/dev/null || true
+         "$SP"/onnxruntime/{datasets,tools} "$SP"/pymupdf/mupdf-devel 2>/dev/null || true
   find "$PYDIR" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
   touch "$PYDIR/.deps-ok"
 fi

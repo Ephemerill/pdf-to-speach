@@ -113,17 +113,6 @@ extension Color {
     }
 }
 
-/// "HQ" in place of the Kokoro grade when the high quality engine is speaking.
-struct HQBadge: View {
-    var body: some View {
-        Text("HQ").font(.system(size: 9.5, weight: .bold))
-            .padding(.horizontal, 4).padding(.vertical, 1)
-            .background(Color.purple.opacity(0.18), in: RoundedRectangle(cornerRadius: 3))
-            .foregroundStyle(Color.purple)
-            .help("Fish Audio S2 Pro")
-    }
-}
-
 /// The voice row on the setup screen: the chosen voice as a living orb; click for the full picker.
 struct VoiceRow: View {
     @Environment(AppModel.self) private var model
@@ -141,7 +130,7 @@ struct VoiceRow: View {
                 HStack(spacing: 6) {
                     Text(voice.name).fontWeight(.semibold)
                     Text(voice.accent == "US" ? "American" : "British").font(.caption2).foregroundStyle(.tertiary)
-                    if model.effectiveQuality == .high { HQBadge() } else { GradeBadge(grade: voice.grade) }
+                    GradeBadge(grade: voice.grade)
                 }
                 Text(voice.note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -153,11 +142,7 @@ struct VoiceRow: View {
         .contentShape(Rectangle())
         .onTapGesture { model.showVoicePicker.toggle() }
         .popover(isPresented: $model.showVoicePicker, arrowEdge: .bottom) {
-            VStack(spacing: 12) {
-                QualityPicker().padding(.horizontal, 6)
-                VoicePicker(selected: model.voiceID, onChoose: { model.voiceID = $0 }) { model.showVoicePicker = false }
-            }
-            .padding(.top, 14)
+            VoicePicker(selected: model.voiceID, onChoose: { model.voiceID = $0 }) { model.showVoicePicker = false }
         }
     }
 }

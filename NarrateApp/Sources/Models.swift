@@ -32,16 +32,6 @@ struct Voice: Identifiable, Hashable {
     static func named(_ id: String) -> Voice { all.first { $0.id == id } ?? all[0] }
 }
 
-/// Which engine speaks. Every voice exists in both: high quality is Fish Audio S2 Pro cloning the
-/// Kokoro voice, with S2's far more natural delivery (see engine/narrate/fish.py).
-enum Quality: String, CaseIterable, Identifiable, Codable {
-    case standard, high
-    var id: String { rawValue }
-    var label: String { self == .high ? "High Quality" : "Standard" }
-    /// Appended to a voice name where both qualities could be meant ("Heart HQ").
-    var suffix: String { self == .high ? " HQ" : "" }
-}
-
 // MARK: - Source document
 
 /// A chapter (or any bookmark/heading) of a PDF and the pages it spans.
@@ -158,8 +148,10 @@ struct SourceDocument: Equatable {
     }
 
     /// The selection the way people type it: "6-13, 24-50".
-    var rangesText: String {
-        selectedRanges.map { $0.lowerBound == $0.upperBound ? "\($0.lowerBound)" : "\($0.lowerBound)-\($0.upperBound)" }
+    var rangesText: String { Self.rangesText(selection) }
+
+    static func rangesText(_ pages: IndexSet, dash: String = "-") -> String {
+        pages.rangeView.map { $0.count == 1 ? "\($0.lowerBound)" : "\($0.lowerBound)\(dash)\($0.upperBound - 1)" }
             .joined(separator: ", ")
     }
 
@@ -188,6 +180,36 @@ struct SourceDocument: Equatable {
 
     mutating func setSelected(_ e: OutlineEntry, _ on: Bool) {
         if on { selection.insert(integersIn: e.pages) } else { selection.remove(integersIn: e.pages) }
+    }
+}
+
+/// Some pages of a PDF — the ones chosen for narration — to be saved as a PDF of their own.
+struct PDFExtract: Equatable, Sendable {
+    let path: String
+    let name: String            // the source file's name
+    let pages: IndexSet         // 1-based
+    let total: Int
+    let outline: [OutlineEntry]
+
+    init?(_ doc: SourceDocument) {
+        guard doc.isPDF, let path = doc.path, !doc.selection.isEmpty else { return nil }
+        self.path = path; name = doc.name; pages = doc.selection; total = doc.pages; outline = doc.outline
+    }
+
+    /// Fewer pages than the whole file — otherwise there's nothing to trim.
+    var isTrimmed: Bool { pages.count < total }
+
+    /// "Book – Chapter 3.pdf" when the pages are exactly one chapter, else "Book – pp. 6–13, 24–50.pdf".
+    var suggestedName: String {
+        let stem = (name as NSString).deletingPathExtension
+        let part: String
+        if let ch = outline.first(where: { IndexSet(integersIn: $0.pages) == pages }) {
+            part = ch.title
+        } else {
+            part = (pages.count == 1 ? "p. " : "pp. ") + SourceDocument.rangesText(pages, dash: "–")
+        }
+        let clean = "\(stem) – \(part)".replacing(regex: #"[\\/:*?"<>|]+"#, with: " ")
+        return String(clean.prefix(120)).trimmingCharacters(in: .whitespaces) + ".pdf"
     }
 }
 
@@ -222,9 +244,9 @@ struct Narration: Codable, Equatable, Identifiable {
     var voice: String
     var duration: Double
     var paragraphs: [[TimedWord]]
-    /// Added in 2.5; absent from older sidecars (then derived from the voice name).
+    /// Added in 2.5; absent from older sidecars (then derived from the voice name). Sidecars from
+    /// 2.5–2.6 may also carry a "quality" key; it's ignored.
     var voiceID: String? = nil
-    var quality: Quality? = nil
 
     var id: String { path }
     var url: URL { URL(fileURLWithPath: path) }
@@ -282,8 +304,7 @@ final class Timeline {
     /// The voice speaking right now. A voice switched mid-book replaces the chunks (`adopt`) but
     /// keeps the timeline — and so the reader's text, scroll position and identity.
     private(set) var voiceID: String
-    private(set) var quality: Quality
-    var voice: String { Voice.named(voiceID).name + quality.suffix }
+    var voice: String { Voice.named(voiceID).name }
     let paragraphs: [[String]]       // words per paragraph (whitespace-split, same as the engine's)
     private(set) var chunks: [Chunk]
     /// Bumped whenever timings change so views can resync cheaply.
@@ -292,8 +313,8 @@ final class Timeline {
     private(set) var duration: Double = 0
     private var secondsPerWord: Double
 
-    init(title: String, voiceID: String, quality: Quality, paragraphs: [[String]], chunks: [Chunk], speed: Double) {
-        self.title = title; self.voiceID = voiceID; self.quality = quality
+    init(title: String, voiceID: String, paragraphs: [[String]], chunks: [Chunk], speed: Double) {
+        self.title = title; self.voiceID = voiceID
         self.paragraphs = paragraphs; self.chunks = chunks
         secondsPerWord = 0.36 / speed
         relayout()
@@ -306,14 +327,14 @@ final class Timeline {
         chunk.url = n.url; chunk.duration = n.duration
         chunk.words = n.paragraphs.flatMap { $0.map { (start: $0.start, end: $0.end) } }
         let id = n.voiceID ?? Voice.all.first { n.voice.hasPrefix($0.name) }?.id ?? Voice.all[0].id
-        self.init(title: n.title, voiceID: id, quality: n.quality ?? .standard, paragraphs: paras, chunks: [chunk], speed: 1)
+        self.init(title: n.title, voiceID: id, paragraphs: paras, chunks: [chunk], speed: 1)
         singleFile = true
     }
     private(set) var singleFile = false
 
     /// Switch to another voice's chunks (from a second narration of the same paragraphs).
-    func adopt(voiceID: String, quality: Quality, chunks: [Chunk]) {
-        self.voiceID = voiceID; self.quality = quality
+    func adopt(voiceID: String, chunks: [Chunk]) {
+        self.voiceID = voiceID
         self.chunks = chunks
         singleFile = false
         let known = chunks.filter(\.isReady)

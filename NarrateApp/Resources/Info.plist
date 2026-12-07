@@ -16,7 +16,7 @@
     <key>LSApplicationCategoryType</key>          <string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key>            <true/>
     <key>NSPrincipalClass</key>                   <string>NSApplication</string>
-    <key>NSHumanReadableCopyright</key>           <string>Runs entirely on your Mac. Speech by Kokoro-82M and Fish Audio S2 Pro.</string>
+    <key>NSHumanReadableCopyright</key>           <string>Runs entirely on your Mac. Speech by Kokoro-82M.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

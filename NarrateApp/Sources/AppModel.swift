@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import os
+import PDFKit
 import UniformTypeIdentifiers
 
 let log = Logger(subsystem: "com.narrate.app", category: "app")
@@ -63,11 +64,6 @@ final class AppModel {
     var format = UserDefaults.standard.string(forKey: "format") ?? "mp3" {
         didSet { UserDefaults.standard.set(format, forKey: "format") }
     }
-    /// Standard (Kokoro) or high quality (Fish Audio S2 Pro). Use `setQuality` — picking High is what
-    /// starts the model download.
-    private(set) var quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .standard {
-        didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
-    }
     /// PDFs: leave out page numbers, running heads and footnotes (and the note marks in the text).
     var skipNotes = UserDefaults.standard.object(forKey: "skipNotes") as? Bool ?? true {
         didSet { UserDefaults.standard.set(skipNotes, forKey: "skipNotes"); document?.skipsNotes = skipNotes }
@@ -98,7 +94,6 @@ final class AppModel {
     let browser = BrowserController()
     let updater = Updater()
     let kokoro = ModelPack.kokoro(in: AppModel.modelDir)
-    let hq = ModelPack.fish(in: AppModel.modelDir.appendingPathComponent("fish-s2-pro"))
     /// The engine process is up: PDFs can be read even while the voices are still downloading.
     private(set) var engineUp = false
     /// Generate was pressed before the voices were ready: start as soon as they are.
@@ -137,9 +132,7 @@ final class AppModel {
     func start() {
         guard !started else { return }
         started = true
-        hq.onReady = { [weak self] in self?.hqBecameReady() }
-        // High quality was chosen before but isn't all here yet: carry on downloading in the background.
-        if quality == .high, !hq.isReady { hq.download() }
+        Self.removeHighQualityLeftovers()
         browser.onDownloadedPDF = { [weak self] file in
             self?.showToast("Saved the PDF to Downloads.", isError: false)
             self?.openPDF(file)
@@ -207,6 +200,26 @@ final class AppModel {
         status = .starting
         started = false
         start()
+    }
+
+    /// 2.5–2.6 had a "High Quality" option (Fish Audio S2 Pro, a 6.7 GB download). It's gone: free
+    /// the space its model, voice references and samples took, wherever an older version left them.
+    private static func removeHighQualityLeftovers() {
+        let fm = FileManager.default
+        var removed: [String] = []
+        for dir in [modelDir.appendingPathComponent("fish-s2-pro"), supportDir.appendingPathComponent("fish-references")]
+        where fm.fileExists(atPath: dir.path) {
+            if (try? fm.removeItem(at: dir)) != nil { removed.append(dir.lastPathComponent) }
+        }
+        let samples = supportDir.appendingPathComponent("samples")
+        for key in (try? fm.contentsOfDirectory(atPath: samples.path)) ?? [] {
+            let dir = samples.appendingPathComponent(key)
+            for f in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where f.hasPrefix("hq-") {
+                try? fm.removeItem(at: dir.appendingPathComponent(f))
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "quality")
+        if !removed.isEmpty { log.info("removed high quality leftovers: \(removed.joined(separator: ", "), privacy: .public)") }
     }
 
     // MARK: - Opening things
@@ -451,11 +464,10 @@ final class AppModel {
     // MARK: - Voices
 
     private var sampleDir: URL { Self.supportDir.appendingPathComponent("samples/\(sampleKey)") }
-    private func sampleName(_ id: String, _ q: Quality) -> String { q == .high ? "hq-\(id)" : id }
-    private func sampleFile(_ id: String, _ q: Quality) -> URL { sampleDir.appendingPathComponent("\(sampleName(id, q)).wav") }
-    func hasSample(_ id: String, _ q: Quality) -> Bool { cachedSampleIDs.contains(sampleName(id, q)) }
+    private func sampleFile(_ id: String) -> URL { sampleDir.appendingPathComponent("\(id).wav") }
+    func hasSample(_ id: String) -> Bool { cachedSampleIDs.contains(id) }
 
-    /// Preview a voice at the current speed, in the quality that would be used. Instant when the
+    /// Preview a voice at the current speed. Instant when the
     /// sample is cached; otherwise it's rendered now (and kept), jumping the queue ahead of the
     /// background pre-render.
     func sampleVoice(_ id: String) {
@@ -464,12 +476,11 @@ final class AppModel {
             showToast(status == .downloading ? "The voices are still downloading — \(Int(kokoro.fraction * 100))% so far." : "The voices are still loading.", isError: true)
             return
         }
-        let q = effectiveQuality
         Task {
             do {
-                if !hasSample(id, q) { loadingSampleID = id }
+                if !hasSample(id) { loadingSampleID = id }
                 defer { if loadingSampleID == id { loadingSampleID = nil } }
-                let url = try await ensureSample(id, q)
+                let url = try await ensureSample(id)
                 try samplePlayer.play(url: url, id: id, rate: speed)
             } catch is CancellationError {
             } catch {
@@ -481,9 +492,7 @@ final class AppModel {
     private var hoverTask: Task<Void, Never>?
 
     /// Hovering an orb plays its sample after a beat (so sweeping across the grid doesn't fire them
-    /// all); leaving it stops. Pass nil to cancel everything. A high quality sample takes a while to
-    /// render the first time, so until it's cached the standard one plays and the high quality one
-    /// is rendered in the background for next time.
+    /// all); leaving it stops. Pass nil to cancel everything.
     func hoverPreview(_ id: String?, _ inside: Bool) {
         hoverTask?.cancel(); hoverTask = nil
         guard let id, inside else {
@@ -494,29 +503,18 @@ final class AppModel {
         hoverTask = Task {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, status.isReady else { return }
-            var q = effectiveQuality
-            if q == .high, !hasSample(id, .high) {
-                if !isGenerating { renderInBackground(id, .high) }
-                q = .standard
-            }
             do {
-                if !hasSample(id, q) { loadingSampleID = id }
+                if !hasSample(id) { loadingSampleID = id }
                 defer { if loadingSampleID == id { loadingSampleID = nil } }
-                let url = try await ensureSample(id, q)
+                let url = try await ensureSample(id)
                 guard !Task.isCancelled else { return }
                 try samplePlayer.play(url: url, id: id, rate: speed)
             } catch {}
         }
     }
 
-    private func renderInBackground(_ id: String, _ q: Quality) {
-        guard sampleJobs[sampleName(id, q)] == nil, !hasSample(id, q) else { return }
-        Task { _ = try? await ensureSample(id, q) }
-    }
-
-    /// Render every voice's standard sample that isn't on disk yet (plus the chosen voice's high
-    /// quality one when that's in use), selected voice first, one at a time and only while nothing
-    /// else needs the engine. Also drops caches left by older sample scripts.
+    /// Render every voice's sample that isn't on disk yet, selected voice first, one at a time and
+    /// only while nothing else needs the engine. Also drops caches left by older sample scripts.
     private func prewarmSamples() {
         prewarmTask?.cancel()
         let fm = FileManager.default
@@ -526,31 +524,30 @@ final class AppModel {
         }
         let names = (try? fm.contentsOfDirectory(atPath: sampleDir.path)) ?? []
         cachedSampleIDs = Set(names.filter { $0.hasSuffix(".wav") }.map { ($0 as NSString).deletingPathExtension })
-        var order: [(String, Quality)] = ([voiceID] + Voice.all.map(\.id).filter { $0 != voiceID }).map { ($0, .standard) }
-        if effectiveQuality == .high { order.insert((voiceID, .high), at: 1) }
+        let order = [voiceID] + Voice.all.map(\.id).filter { $0 != voiceID }
         prewarmTask = Task {
-            for (id, q) in order where !hasSample(id, q) {
+            for id in order where !hasSample(id) {
                 while isGenerating || isCapturing {                 // don't compete with real work
                     try? await Task.sleep(for: .seconds(1))
                     if Task.isCancelled { return }
                 }
                 if Task.isCancelled || !status.isReady { return }
-                _ = try? await ensureSample(id, q)
+                _ = try? await ensureSample(id)
             }
             log.info("samples: \(self.cachedSampleIDs.count) voice previews cached")
         }
     }
 
     /// The on-disk sample for a voice, rendering it if needed. Concurrent callers share one render.
-    private func ensureSample(_ id: String, _ q: Quality) async throws -> URL {
-        let file = sampleFile(id, q), name = sampleName(id, q)
+    private func ensureSample(_ id: String) async throws -> URL {
+        let file = sampleFile(id), name = id
         if FileManager.default.fileExists(atPath: file.path) { cachedSampleIDs.insert(name); return file }
         if let job = sampleJobs[name] { return try await job.value }
         let job = Task<URL, Error> {
             defer { sampleJobs[name] = nil }
             // Write to a temp name and rename, so a half-written file is never mistaken for a sample.
             let tmp = file.appendingPathExtension("part")
-            _ = try await engine.call("sample", ["voice": id, "speed": 1.0, "out": tmp.path, "quality": q.rawValue])
+            _ = try await engine.call("sample", ["voice": id, "speed": 1.0, "out": tmp.path])
             try? FileManager.default.removeItem(at: file)
             try FileManager.default.moveItem(at: tmp, to: file)
             cachedSampleIDs.insert(name)
@@ -558,43 +555,6 @@ final class AppModel {
         }
         sampleJobs[name] = job
         return try await job.value
-    }
-
-    // MARK: - High quality voices
-
-    /// High quality only once its model is on disk; until then (or while it downloads) Standard is used.
-    var effectiveQuality: Quality { quality == .high && hq.isReady ? .high : .standard }
-
-    /// Picking High Quality is what downloads the model — in the background, nothing waits on it.
-    func setQuality(_ q: Quality) {
-        quality = q
-        if q == .high {
-            if !hq.isReady { hq.download() } else { prewarmSamples() }
-        } else if !(isGenerating && job?.quality == .high) {
-            engine.send("hq_unload")                          // hand the ~7 GB of memory back
-        }
-    }
-
-    private func hqBecameReady() {
-        showToast("High quality voices are ready" + (showReader ? " — choose one from the voice menu." : "."), isError: false)
-        if quality == .high { prewarmSamples() }
-    }
-
-    /// Free the disk space again. Anything narrated with them stays.
-    func deleteHQModel() {
-        if isGenerating, job?.quality == .high {
-            showToast("Wait for the high quality narration to finish (or cancel it) first.", isError: true); return
-        }
-        engine.send("hq_unload")
-        hq.delete()
-        let fm = FileManager.default
-        try? fm.removeItem(at: Self.supportDir.appendingPathComponent("fish-references"))
-        for name in cachedSampleIDs where name.hasPrefix("hq-") {
-            try? fm.removeItem(at: sampleDir.appendingPathComponent("\(name).wav"))
-        }
-        cachedSampleIDs = cachedSampleIDs.filter { !$0.hasPrefix("hq-") }
-        quality = .standard
-        showToast("Deleted the high quality voices.", isError: false)
     }
 
     // MARK: - Generation
@@ -610,13 +570,14 @@ final class AppModel {
         let folder: String
         let stem: String
         let speed: Double
+        /// The PDF pages this came from, so they can be saved as a PDF of their own.
+        var pdf: PDFExtract? = nil
     }
     /// One engine `narrate` request: a voice reading the script.
     private struct Job {
         let id = UUID()
         let engineID: Int
         let voiceID: String
-        let quality: Quality
     }
     /// A voice switch in progress. The new voice's chunks collect here while the old voice keeps
     /// talking; once the chunk the listener is in exists, the swap is armed for the next natural
@@ -631,10 +592,10 @@ final class AppModel {
     private var script: Script?
     private var job: Job?
     private var voiceSwitch: VoiceSwitch?
-    /// "Bella HQ" while a switch to it is being prepared (the reader says so).
+    /// "Bella" while a switch to it is being prepared (the reader says so).
     var switchingTo: String? {
         guard voiceSwitch != nil, let j = job else { return nil }
-        return Voice.named(j.voiceID).name + j.quality.suffix
+        return Voice.named(j.voiceID).name
     }
 
     func generate() {
@@ -652,21 +613,21 @@ final class AppModel {
             .map { $0.replacing(regex: #"\s+"#, with: " ").trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         script = Script(title: doc.isPDF ? (doc.name as NSString).deletingPathExtension : doc.name,
-                        paragraphs: paragraphs, folder: folder, stem: stem, speed: speed)
+                        paragraphs: paragraphs, folder: folder, stem: stem, speed: speed, pdf: PDFExtract(doc))
         cleanupChunks()
         chunkDir = FileManager.default.temporaryDirectory.appendingPathComponent("narrate-\(UUID().uuidString)")
         progress = GenerationProgress(label: "Warming up…")
-        startJob(voiceID: voiceID, quality: effectiveQuality, startWord: 0, switching: false)
+        startJob(voiceID: voiceID, startWord: 0, switching: false)
     }
 
-    private func startJob(voiceID: String, quality: Quality, startWord: Int, switching: Bool) {
+    private func startJob(voiceID: String, startWord: Int, switching: Bool) {
         guard let s = script, let root = chunkDir else { return }
         let rid = engine.reserveID()
-        let j = Job(engineID: rid, voiceID: voiceID, quality: quality)
+        let j = Job(engineID: rid, voiceID: voiceID)
         job = j
         isGenerating = true
         let voice = Voice.named(voiceID)
-        let label = voice.name + quality.suffix
+        let label = voice.name
         let outBase = (s.folder as NSString).appendingPathComponent("\(s.stem) – \(label)")
         // Each job its own folder: the old voice's files keep playing while the new one writes.
         let dir = root.appendingPathComponent(String(j.id.uuidString.prefix(8)))
@@ -675,7 +636,7 @@ final class AppModel {
             do {
                 let r = try await engine.call("narrate", [
                     "paragraphs": s.paragraphs, "voice": voice.id, "speed": s.speed, "fmt": format,
-                    "out_base": outBase, "chunk_dir": dir.path, "quality": quality.rawValue, "start_word": startWord,
+                    "out_base": outBase, "chunk_dir": dir.path, "start_word": startWord,
                 ], id: rid) { p in
                     Task { @MainActor in self.handleGenerationEvent(p, job: j, switching: switching, startedAt: t0) }
                 }
@@ -692,7 +653,7 @@ final class AppModel {
                 let path = r["path"] as? String ?? outBase
                 let n = Narration(path: path, name: (path as NSString).lastPathComponent, title: s.title,
                                   voice: label, duration: r["duration"] as? Double ?? 0, paragraphs: words,
-                                  voiceID: voice.id, quality: quality)
+                                  voiceID: voice.id)
                 try? n.writeSidecar()
                 narration = n
                 if !showReader { try openReader(Timeline(narration: n)); cleanupChunks() }
@@ -726,7 +687,7 @@ final class AppModel {
                 // The listener may have moved on since the switch was asked for.
                 engine.send("prioritize", ["chunk": Timeline.chunk(containingWord: t.wordIndex(at: player.currentTime), in: chunks)])
             } else if !showReader, let s = script {
-                let t = Timeline(title: s.title, voiceID: j.voiceID, quality: j.quality,
+                let t = Timeline(title: s.title, voiceID: j.voiceID,
                                  paragraphs: s.paragraphs.map { $0.components(separatedBy: " ") }, chunks: chunks, speed: s.speed)
                 try? openReader(t)
             }
@@ -758,16 +719,14 @@ final class AppModel {
     /// the rest of the book, then the beginning), and takes over at the next natural break as soon as
     /// that part exists — the old voice carries on until then, so there's no pause and no restart.
     /// When it's done, the finished file is the new voice's.
-    func switchVoice(to id: String, quality requested: Quality) {
+    func switchVoice(to id: String) {
         voiceID = id
-        if requested != quality { setQuality(requested) }
         guard showReader, let t = timeline else { return }
-        let q: Quality = requested == .high && hq.isReady ? .high : .standard
-        if id == t.voiceID, q == t.quality {
+        if id == t.voiceID {
             // Back to the voice that's already playing: drop the switch in progress.
             guard voiceSwitch != nil, let j = job else { return }
             cancel(j); job = nil; voiceSwitch = nil; isGenerating = false
-            if !t.isComplete { startJob(voiceID: id, quality: q, startWord: currentWord(), switching: false) }
+            if !t.isComplete { startJob(voiceID: id, startWord: currentWord(), switching: false) }
             return
         }
         if script == nil, let n = narration ?? lastNarration {
@@ -779,13 +738,12 @@ final class AppModel {
         guard script != nil else { return }
         if chunkDir == nil { chunkDir = FileManager.default.temporaryDirectory.appendingPathComponent("narrate-\(UUID().uuidString)") }
         if let old = job { cancel(old) }
-        if q == .standard, t.quality == .high { engine.send("hq_unload") }   // queued ahead of the new job: frees ~7 GB
         voiceSwitch = nil
         if narration != nil { lastNarration = narration }
         narration = nil                     // the finished file is the old voice; the new one is saved when done
         let start = currentWord()
-        startJob(voiceID: id, quality: q, startWord: start, switching: true)
-        log.info("switchVoice: → \(id, privacy: .public) \(q.rawValue, privacy: .public) from word \(start)")
+        startJob(voiceID: id, startWord: start, switching: true)
+        log.info("switchVoice: → \(id, privacy: .public) from word \(start)")
     }
     /// The last finished file, kept so a reopened audiobook can still be re-voiced after a first switch.
     private var lastNarration: Narration?
@@ -834,7 +792,7 @@ final class AppModel {
         let k = Timeline.chunk(containingWord: word, in: sw.chunks)
         guard sw.chunks.indices.contains(k), sw.chunks[k].isReady else { return }
         voiceSwitch = nil
-        t.adopt(voiceID: j.voiceID, quality: j.quality, chunks: sw.chunks)
+        t.adopt(voiceID: j.voiceID, chunks: sw.chunks)
         let starts = t.wordStarts()
         let at = starts.indices.contains(word) ? starts[word] : 0
         player.reload(at: max(0, at - 0.03))
@@ -933,6 +891,45 @@ final class AppModel {
             showToast("Saved a copy to \(dest.deletingLastPathComponent().lastPathComponent).", isError: false)
         } catch {
             showToast("Couldn't save the copy: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    // MARK: - Saving the chosen pages as a PDF
+
+    /// The pages "Save Pages as PDF…" would write: the open book's while the reader is showing
+    /// (whether it's still being narrated or done), otherwise the document being set up. nil when
+    /// that isn't a PDF.
+    var pdfExtract: PDFExtract? {
+        if showReader { return script?.pdf }
+        return document.flatMap(PDFExtract.init)
+    }
+    private(set) var isSavingPDF = false
+
+    /// Save just the chosen pages (a chapter or two, say) as a PDF of their own, instead of — or as
+    /// well as — having them read aloud. Works before narrating and while it's going.
+    func savePagesAsPDF() {
+        guard let x = pdfExtract, !isSavingPDF else { return }
+        let panel = NSSavePanel()
+        panel.title = "Save Pages as PDF"
+        panel.message = "Saves the \(x.pages.count == 1 ? "chosen page" : "\(x.pages.count) chosen pages") of \(x.name) as a new PDF."
+        panel.nameFieldStringValue = x.suggestedName
+        panel.directoryURL = URL(fileURLWithPath: x.path).deletingLastPathComponent()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        if dest.standardizedFileURL.path == URL(fileURLWithPath: x.path).standardizedFileURL.path {
+            showToast("Choose another name — that would replace the original PDF.", isError: true); return
+        }
+        isSavingPDF = true
+        Task {
+            defer { isSavingPDF = false }
+            do {
+                let n = try await Task.detached(priority: .userInitiated) { try PDFTrim.write(x, to: dest) }.value
+                log.info("savePagesAsPDF: \(n) pages → \(dest.lastPathComponent, privacy: .public)")
+                showToast("Saved “\(dest.lastPathComponent)” — \(n) page\(n == 1 ? "" : "s").", isError: false)
+            } catch {
+                showToast("Couldn't save the PDF: \(error.localizedDescription)", isError: true)
+            }
         }
     }
 
