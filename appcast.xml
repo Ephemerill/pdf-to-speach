@@ -6,6 +6,39 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.2</title>
+      <pubDate>Mon, 07 Dec 2026 22:23:16 GMT</pubDate>
+      <sparkle:version>11</sparkle:version>
+      <sparkle:shortVersionString>2.7.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Chapters that make sense</h3>
+<ul>
+<li>The chapter list now shows the book&#x27;s shape: parts, the chapters inside them, and each chapter&#x27;s sections folded away under an arrow.</li>
+<li>Ticking a chapter reads the whole chapter. Books whose bookmarks list every heading side by side used to stop a chapter at its first section.</li>
+<li><b>Deselect All</b> sits next to Select All, so you can start from nothing and tick just what you want.</li>
+</ul>
+<h3>No more waiting on scanned pages</h3>
+<ul>
+<li>PDFs open as soon as their text is read. Pages that are only pictures (scans, covers, illustrations) are read with on-device OCR in the background, several at a time.</li>
+<li>Press Generate before they&#x27;re done and it starts by itself once the pages you chose are in.</li>
+</ul>
+<h3>Listening</h3>
+<ul>
+<li>Dragging the speed slider no longer stalls the voice: it keeps talking and follows the slider.</li>
+<li>Speed tops out at 10×. Anything faster can&#x27;t be followed.</li>
+<li>The player bar shows listening time at your speed; the top of the reader shows the length of the recording.</li>
+<li>The text glides along with the narration instead of jumping a block at a time.</li>
+</ul>
+<h3>Your files</h3>
+<ul>
+<li>Audiobooks are kept in Narrate&#x27;s own folder instead of next to the PDF or in Downloads, and are cleared once they&#x27;ve gone 30 days unopened.</li>
+<li>Keep one with <b>Export ▸ Export Audio…</b> (⇧⌘E), or save the text and word timings with <b>Export Read-Along Data (JSON)…</b>. Keep the JSON next to the exported audio and dropping the audio on Narrate brings back read-along.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.2/Narrate.zip" type="application/octet-stream" sparkle:edSignature="XGak4suc8T4TgQ0ui69RAvgOHGAOLZFOqsq0fkqmlQUiT4wIW+g1AX7WA8gmhJyvoH1nTPHqnzyD/byawQvgCQ==" length="133809871" />
+    </item>
+    <item>
       <title>Narrate 2.7.1</title>
       <pubDate>Mon, 07 Dec 2026 20:38:57 GMT</pubDate>
       <sparkle:version>10</sparkle:version>
