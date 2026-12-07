@@ -94,7 +94,8 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    button opens a 1–3× slider that clicks into place every 0.5×; click the number in it to type any
    speed from 0.25× to 10×. Changing speed doesn't interrupt the narration, and the listening time
    shown follows it. The text follows the narration; scroll and it steps aside until the spoken word
-   comes back into view.
+   comes back into view. The **speed reading** button next to the speed (⌘R) shows one word at a
+   time instead, in step with the voice, each placed so its red focus letter never moves.
 7. To carry on listening on your phone: **AirDrop** in the toolbar (⇧⌘D) sends the MP3 straight to
    your iPhone or iPad, **Share** offers Messages/Mail/Notes etc., and **Export ▸ Export Audio…**
    (⇧⌘E) saves the MP3 anywhere — e.g. iCloud Drive for the Files app. *Export Read-Along Data (JSON)…*

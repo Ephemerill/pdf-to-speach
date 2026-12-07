@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReaderView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("speedReading") private var speedReading = false
     let timeline: Timeline
 
     var body: some View {
@@ -9,6 +10,10 @@ struct ReaderView: View {
                           isPlaying: model.player.isPlaying, bottomInset: PlayerBar.height + 24,
                           onWordTap: { t in model.player.seek(to: t); if !model.player.isPlaying { model.player.play() } },
                           onPlayerKey: handle)
+        // Speed reading sits over the text rather than replacing it, so switching back finds the
+        // page where the narration is, without laying the book out again.
+        .overlay { if speedReading { SpeedReadView(timeline: timeline).transition(.opacity) } }
+        .animation(.easeInOut(duration: 0.2), value: speedReading)
         .overlay(alignment: .bottom) { PlayerBar(timeline: timeline) }
         .background(.background)
         .navigationTitle(timeline.title)
@@ -146,6 +151,7 @@ struct PlayerBar: View {
                     }
                     .help("You can listen while the rest is generated. Skipping ahead generates that part next.")
                 }
+                SpeedReadingToggle()
                 SpeedButton()
             }
             .frame(maxWidth: 240, alignment: .trailing)
@@ -195,5 +201,30 @@ struct ReadyTrack: View {
                 ctx.fill(path, with: .color(Color.accentColor.opacity(0.35)))
             }
         }
+    }
+}
+
+/// Turns speed reading (one word at a time, in step with the voice) on and off. Sits beside the
+/// speed, since the two are used together: speed reading is what makes 2–3× followable.
+struct SpeedReadingToggle: View {
+    @AppStorage("speedReading") private var on = false
+    @State private var hovering = false
+
+    var body: some View {
+        Button { on.toggle() } label: {
+            Image(systemName: "viewfinder")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(on ? Color.accentColor : .primary)
+                .frame(width: 30, height: 26)
+                .background(Color.primary.opacity(on ? 0.1 : hovering ? 0.06 : 0), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .keyboardShortcut("r", modifiers: .command)
+        .help(on ? "Back to the full text (⌘R)" : "Speed reading: one word at a time, in step with the voice (⌘R)")
+        .accessibilityLabel("Speed reading")
+        .accessibilityValue(on ? "On" : "Off")
     }
 }
