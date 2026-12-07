@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// Book-style text with the spoken word highlighted. Built on NSTextView so a whole book stays
@@ -89,7 +90,6 @@ struct ReadAlongTextView: NSViewRepresentable {
         private var current = -1
         private var follow = true
         private var resumeFollow: DispatchWorkItem?
-        private var scrollAnimation: Timer?
 
         static let bodyFont: NSFont = {
             let base = NSFont.systemFont(ofSize: 18.5)
@@ -109,6 +109,7 @@ struct ReadAlongTextView: NSViewRepresentable {
             current = -1
             follow = true
             resumeFollow?.cancel(); resumeFollow = nil
+            stopGlide()
             ranges.removeAll(keepingCapacity: true)
 
             // One string, one attribute run: a whole book builds in milliseconds this way, where
@@ -216,58 +217,78 @@ struct ReadAlongTextView: NSViewRepresentable {
 
         // MARK: Following
 
-        private func wordRect(_ range: NSRange) -> NSRect? {
-            guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer else { return nil }
-            let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            var rect = lm.boundingRect(forGlyphRange: glyphs, in: tc)
-            rect.origin.x += tv.textContainerOrigin.x; rect.origin.y += tv.textContainerOrigin.y
-            return rect
-        }
+        // The view glides with the narration instead of turning a page whenever the word nears the
+        // bottom. The spoken line is held about 38% down the view, and the goal moves on with each
+        // word (in proportion to how far along its line the word sits), so the text rises at reading
+        // pace. A display link eases the scroll towards that goal every frame, which irons the
+        // word-by-word steps and the line breaks into one continuous motion.
+        private var scrollGoal: CGFloat?
+        private var scrollLink: CADisplayLink?
+        private var lastFrame: CFTimeInterval = 0
+        /// How quickly the scroll catches up with the goal: about two thirds of the way in this many seconds.
+        private static let glide: Double = 0.32
 
-        private var scrollTarget: CGFloat?
+        /// Where the reading line sits in the document: the word's line, plus how far along it the word is.
+        private func readingY(_ range: NSRange) -> CGFloat? {
+            guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer, range.location < (tv.textStorage?.length ?? 0) else { return nil }
+            let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return nil }
+            let line = lm.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let used = lm.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let word = lm.boundingRect(forGlyphRange: glyphs, in: tc)
+            guard line.height > 0, line.height < 400, line.minY.isFinite else { return nil }   // not laid out yet
+            let along = used.width > 0 ? min(1, max(0, (word.minX - used.minX) / used.width)) : 0
+            return line.minY + along * line.height + tv.textContainerOrigin.y
+        }
 
         private func keepVisible(_ range: NSRange, force: Bool = false) {
-            guard let scroll = scrollView, let tv = textView, let rect = wordRect(range),
-                  rect.height > 0, rect.height < 400, rect.origin.y.isFinite else { return }   // not laid out yet
+            guard follow, let scroll = scrollView, let tv = textView, let y = readingY(range) else { return }
             let visible = scroll.contentView.bounds
-            guard follow else { return }          // the reader scrolled away; the idle timer brings us back
-            let top = visible.minY + 80, bottom = visible.maxY - 150
-            guard force || rect.minY < top || rect.maxY > bottom else { return }
             // While a big document is still being laid out its frame lags behind the text, so the
             // clamp trusts the word's own position over the frame height.
-            let docHeight = max(tv.bounds.height, rect.maxY + 400)
-            let target = max(0, min(rect.minY - visible.height * 0.38, docHeight - visible.height))
-            // Already gliding to a spot that shows this word comfortably? Let it finish.
-            if let t = scrollTarget, scrollAnimation != nil, rect.minY >= t + 80, rect.maxY <= t + visible.height - 150 { return }
-            animateScroll(to: target)
+            let docHeight = max(tv.bounds.height, y + 400)
+            let goal = max(0, min(y - visible.height * 0.38, docHeight - visible.height))
+            if force { setScroll(goal); stopGlide(); return }
+            // A long jump (a seek far away) starts most of the way there, so it doesn't race past pages.
+            let far = visible.height * 1.5
+            if abs(goal - visible.minY) > far { setScroll(goal + (visible.minY < goal ? -far : far) / 3) }
+            scrollGoal = goal
+            startGlide()
         }
 
-        private func animateScroll(to y: CGFloat) {
+        private func setScroll(_ y: CGFloat) {
             guard let scroll = scrollView else { return }
-            scrollAnimation?.invalidate()
-            scrollTarget = y
-            let from = scroll.contentView.bounds.origin.y
-            if abs(from - y) < 1 { scrollTarget = nil; return }
-            let start = Date()
-            let duration = min(0.5, 0.25 + Double(abs(from - y)) / 4000)   // long jumps take a touch longer
-            scrollAnimation = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self, weak scroll] timer in
-                Task { @MainActor in
-                    guard let scroll else { timer.invalidate(); return }
-                    let p = min(1, Date().timeIntervalSince(start) / duration)
-                    let eased = 1 - pow(1 - p, 3)
-                    scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: from + (y - from) * eased))
-                    scroll.reflectScrolledClipView(scroll.contentView)
-                    if p >= 1 {
-                        timer.invalidate()
-                        self?.scrollAnimation = nil
-                        self?.scrollTarget = nil
-                    }
-                }
-            }
+            scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+
+        private func startGlide() {
+            guard let scroll = scrollView else { return }
+            guard scrollLink == nil else { return }
+            lastFrame = 0
+            let link = scroll.displayLink(target: self, selector: #selector(glideStep(_:)))
+            link.add(to: .main, forMode: .common)
+            scrollLink = link
+        }
+
+        private func stopGlide() {
+            scrollGoal = nil
+            scrollLink?.invalidate(); scrollLink = nil    // a link holds on to its target, so it goes when idle
+        }
+
+        @objc private func glideStep(_ link: CADisplayLink) {
+            guard let scroll = scrollView, let goal = scrollGoal else { stopGlide(); return }
+            let now = link.timestamp
+            let dt = lastFrame == 0 ? link.duration : min(0.05, now - lastFrame)
+            lastFrame = now
+            let y = scroll.contentView.bounds.minY
+            let gap = goal - y
+            if abs(gap) < 0.25 { setScroll(goal); stopGlide(); return }
+            setScroll(y + gap * CGFloat(1 - exp(-dt / Self.glide)))
         }
 
         func userScrolled() {
-            scrollAnimation?.invalidate(); scrollAnimation = nil; scrollTarget = nil
+            stopGlide()
             follow = false
             // Every scroll restarts the clock; after ten quiet seconds the narration takes over again
             // — but only if it's playing, so a paused reader stays where you left it.

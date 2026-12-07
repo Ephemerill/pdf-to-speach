@@ -92,6 +92,14 @@ struct SourceDocument: Equatable {
 
     var isPDF: Bool { pages > 0 }
 
+    /// A page read later (OCR of a picture-only page, done in the background) gets its text.
+    mutating func fillPage(_ page: Int, clean: [String], all: [String]) {
+        guard cleanBlocks.indices.contains(page - 1) else { return }
+        let count = { (b: [String]) in b.reduce(0) { $0 + $1.split(separator: " ").count } }
+        cleanBlocks[page - 1] = clean; allBlocks[page - 1] = all
+        cleanWords[page - 1] = count(clean); allWords[page - 1] = count(all)
+    }
+
     /// The paragraphs that will be narrated.
     var paragraphs: [String] {
         guard isPDF else { return text }
@@ -259,9 +267,18 @@ struct Narration: Codable, Equatable, Identifiable {
     }
 
     static func load(sidecar: URL) throws -> Narration {
-        let n = try JSONDecoder().decode(Narration.self, from: Data(contentsOf: sidecar))
-        guard FileManager.default.fileExists(atPath: n.path) else {
-            throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: n.path])
+        var n = try JSONDecoder().decode(Narration.self, from: Data(contentsOf: sidecar))
+        if !FileManager.default.fileExists(atPath: n.path) {
+            // An exported pair: the audio sits next to the sidecar ("Book – Heart.mp3" beside
+            // "Book – Heart.narrate.json"), not where Narrate first wrote it.
+            let base = sidecar.path.replacingOccurrences(of: ".narrate.json", with: "", options: [.anchored, .backwards])
+            let ext = (n.path as NSString).pathExtension
+            let candidates = [ext] + ["mp3", "m4a", "wav"].filter { $0 != ext }
+            guard let found = candidates.map({ base + "." + $0 }).first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+                throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: n.path])
+            }
+            n.path = found
+            n.name = (found as NSString).lastPathComponent
         }
         return n
     }

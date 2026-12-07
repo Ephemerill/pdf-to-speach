@@ -34,9 +34,9 @@ struct NarrateApp: App {
                 Divider()
                 Button("AirDrop Audio to Phone…") { model.airDrop() }.keyboardShortcut("d", modifiers: [.command, .shift])
                     .disabled(model.narration == nil)
-                Button("Export Audio Copy…") { model.exportCopy() }.keyboardShortcut("e", modifiers: [.command, .shift])
+                Button("Export Audio…") { model.exportAudio() }.keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(model.narration == nil)
-                Button("Show Audio in Finder") { model.revealInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("Export Read-Along Data (JSON)…") { model.exportReadAlong() }
                     .disabled(model.narration == nil)
             }
             CommandGroup(replacing: .help) {

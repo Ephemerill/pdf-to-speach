@@ -8,8 +8,10 @@ runs on your machine. No accounts, no API keys, nothing leaves the Mac.
   open TTS model that runs comfortably on a laptop (≈5× faster than real time on Apple Silicon).
   16 curated English voices (US/UK, graded by quality) with instant samples.
 - **OCR:** macOS Vision — reads page scans (JSTOR's reader), screenshots, anything on screen.
-- **Output:** MP3 (default), M4A or WAV, saved next to the PDF (or in `~/Downloads`), plus a
-  `.narrate.json` sidecar so you can drop the audio file back on the app later and resume read-along.
+- **Output:** MP3 (default), M4A or WAV, kept in Narrate's own folder
+  (`~/Library/Application Support/Narrate/Audiobooks`, cleared once a book has gone 30 days unopened)
+  with a `.narrate.json` sidecar (text + word timings). Export either one to keep it; drop the
+  exported audio (with its JSON beside it) back on the app later to resume read-along.
 
 ## Install
 
@@ -90,12 +92,13 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    is redone in the background and the finished file is the new voice's.
    Click any word to jump there; `space` play/pause, `←`/`→` skip 10 s, `↑`/`↓` paragraphs. The speed
    button opens a 1–3× slider that clicks into place every 0.5×; click the number in it to type any
-   speed from 0.25× to 100×. The text follows the narration; scroll and it steps aside until the spoken word
+   speed from 0.25× to 10×. Changing speed doesn't interrupt the narration, and the listening time
+   shown follows it. The text follows the narration; scroll and it steps aside until the spoken word
    comes back into view.
 7. To carry on listening on your phone: **AirDrop** in the toolbar (⇧⌘D) sends the MP3 straight to
-   your iPhone or iPad, **Share** offers Messages/Mail/Notes etc., and **Export ▸ Save a Copy…**
-   (⇧⌘E) drops a copy anywhere — e.g. iCloud Drive for the Files app. *Show in Finder* reveals the
-   original.
+   your iPhone or iPad, **Share** offers Messages/Mail/Notes etc., and **Export ▸ Export Audio…**
+   (⇧⌘E) saves the MP3 anywhere — e.g. iCloud Drive for the Files app. *Export Read-Along Data (JSON)…*
+   saves the text and word timings.
 8. Updates come through [Sparkle](https://sparkle-project.org): Narrate checks the appcast once a
    day (toggle under *Options*) and offers the update with its release notes; *Narrate ▸ Check for
    Updates…* checks right away.

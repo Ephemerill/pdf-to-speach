@@ -104,10 +104,46 @@ def _bookmark_outline(doc: fitz.Document) -> list[Section]:
            if isinstance(page, int) and page >= 1 and str(title).strip()]
     if not toc:
         return []
-    # Keep it usable: deep TOCs (sub-sub-sections) collapse to the top two levels.
-    depth = 2 if len(toc) > 60 else 3
-    toc = [t for t in toc if t[0] <= depth]
+    toc = _infer_levels(toc)
+    # Keep it usable: parts, chapters and their sections; anything deeper is left out.
+    toc = [t for t in toc if t[0] <= 3]
     return _close_sections(toc, doc.page_count)
+
+
+_PART = re.compile(r"^(part|book)\s+([ivxlc]{1,6}|\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b", re.I)
+_CHAPTER = re.compile(r"^(chapter|lecture|lesson|unit)\s+\w+|^\d{1,2}[.:)]?\s+[A-Z]", re.I)
+_MATTER = re.compile(
+    r"^(introduction|preface|foreword|prologue|epilogue|afterword|appendix|index|glossary|bibliography|references|"
+    r"notes|acknowledg\w*|contents|table of contents|copyright|dedication|about the authors?)\b", re.I)
+
+
+def _infer_levels(entries: list[tuple[int, str, int]]) -> list[tuple[int, str, int]]:
+    """Many PDFs (ebook conversions especially) list every heading at one level: "Part I", "Chapter 1",
+    and each of the chapter's sections side by side. Then a chapter would end at its first section.
+    Rebuild the tree from the titles: parts on top, chapters under them, everything else under the
+    chapter (or part, or introduction) before it. Front and back matter (Introduction, Appendix,
+    Index…) before the first chapter or after the last stays at the top."""
+    if len({lvl for lvl, _, _ in entries}) != 1:
+        return entries                       # the file already has a hierarchy: trust it
+    chapters = [i for i, (_, t, _) in enumerate(entries) if _CHAPTER.match(t)]
+    if len(chapters) < 2:
+        return entries
+    has_parts = sum(1 for _, t, _ in entries if _PART.match(t)) >= 2
+    chapter_level = 2 if has_parts else 1
+    first, last = chapters[0], chapters[-1]
+    out: list[tuple[int, str, int]] = []
+    owner: int | None = None                 # level of the heading the next sections belong to
+    for i, (_, title, page) in enumerate(entries):
+        if has_parts and _PART.match(title):
+            lvl = owner = 1
+        elif _CHAPTER.match(title):
+            lvl = owner = chapter_level
+        elif _MATTER.match(title) and (i < first or i > last):
+            lvl = owner = 1
+        else:
+            lvl = owner + 1 if owner is not None else 1
+        out.append((lvl, title, page))
+    return out
 
 
 def _close_sections(entries: list[tuple[int, str, int]], page_count: int) -> list[Section]:
@@ -178,7 +214,7 @@ def _heading_outline(doc: fitz.Document, progress: Callable[[str], None] | None 
     entries = [(1, text, page) for page, (text, _) in sorted(by_page.items())]
     if len(entries) < 2:
         return []
-    return _close_sections(entries[:300], doc.page_count)
+    return _close_sections(_infer_levels(entries[:300]), doc.page_count)
 
 
 # ------------------------------------------------------------------ page anatomy

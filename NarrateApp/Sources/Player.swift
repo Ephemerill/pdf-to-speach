@@ -20,17 +20,41 @@ final class Player {
         return t.offsets[currentChunk] + within
     }
     var duration: Double { timeline?.duration ?? 0 }
-    /// Playback speed, remembered between launches. Anything from 0.25× to 100× plays: AVPlayer
-    /// keeps up well past the 32× its pitch algorithm is documented for (speech turns to chirps,
-    /// but the read-along keeps pace). Beyond what's been generated it simply waits for the next part.
+    /// Playback speed, remembered between launches: 0.25× to 10× (past that speech can't be followed).
+    /// Beyond what's been generated it simply waits for the next part.
     var rate: Float = {
         let r = UserDefaults.standard.float(forKey: "playbackRate")
         return r > 0 ? min(Speed.typedRange.upperBound, max(Speed.typedRange.lowerBound, r)) : 1
     }() {
         didSet {
-            UserDefaults.standard.set(rate, forKey: "playbackRate")
-            if isPlaying, !isWaiting { queue.rate = rate }
+            guard rate != oldValue else { return }
+            scheduleRateChange()
         }
+    }
+
+    /// Every change of AVPlayer's rate restarts its time-stretching, which costs a moment of audio.
+    /// Dragging the speed slider sends dozens of changes a second, and applying each one made the
+    /// voice stall for as long as the drag lasted. So changes are applied at most every 0.2 s (the
+    /// last one always lands): the voice keeps talking and audibly follows the slider.
+    private var lastRateApplied = Date.distantPast
+    private var rateChangePending = false
+
+    private func scheduleRateChange() {
+        let since = Date().timeIntervalSince(lastRateApplied)
+        if since >= 0.2 { applyRate(); return }
+        guard !rateChangePending else { return }
+        rateChangePending = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.2 - since))
+            rateChangePending = false
+            applyRate()
+        }
+    }
+
+    private func applyRate() {
+        lastRateApplied = Date()
+        UserDefaults.standard.set(rate, forKey: "playbackRate")
+        if isPlaying, !isWaiting, queue.rate != rate { queue.rate = rate }
     }
 
     /// The app hooks this up to `prioritize` on the engine.

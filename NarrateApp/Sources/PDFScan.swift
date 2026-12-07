@@ -8,20 +8,47 @@ import PDFKit
 enum PDFScan {
     struct Page { var clean: [String]; var all: [String] }
 
-    /// OCR the given 1-based pages. `progress` is called before each page with (done, total).
-    static func ocr(path: String, pages: [Int], progress: @escaping (Int, Int) -> Void) async -> [Int: Page] {
-        await Task.detached(priority: .userInitiated) {
-            guard let doc = PDFDocument(url: URL(fileURLWithPath: path)) else { return [:] }
-            var out: [Int: Page] = [:]
-            for (i, p) in pages.enumerated() {
-                if Task.isCancelled { break }
-                progress(i, pages.count)
-                guard let page = doc.page(at: p - 1), let image = render(page),
-                      let lines = try? Capture.ocr(image), !lines.isEmpty else { continue }
-                out[p] = Page(clean: Capture.linesToParagraphs(lines), all: Capture.linesToParagraphs(lines, clean: false))
+    /// OCR the given 1-based pages, a few at a time: each takes Vision a second or two, and the Mac has
+    /// the cores for several. As each page finishes, `onPage` gets its text (nil if nothing could be
+    /// read) along with how many are done, so callers can fill pages in and show progress as they go.
+    static func ocr(path: String, pages: [Int], priority: TaskPriority = .userInitiated,
+                    onPage: @escaping @MainActor (_ page: Int, _ text: Page?, _ done: Int, _ total: Int) -> Void = { _, _, _, _ in })
+        async -> [Int: Page] {
+        guard !pages.isEmpty else { return [:] }
+        let workers = max(1, min(pages.count, ProcessInfo.processInfo.activeProcessorCount / 2, 4))
+        // Round-robin slices with a PDFDocument per worker: PDFKit can't render one document from several threads.
+        let slices = (0..<workers).map { w in stride(from: w, to: pages.count, by: workers).map { pages[$0] } }
+        let (stream, sink) = AsyncStream.makeStream(of: (Int, Page?).self)
+        let producer = Task.detached(priority: priority) {
+            await withTaskGroup(of: Void.self) { group in
+                for slice in slices {
+                    group.addTask(priority: priority) {
+                        let doc = PDFDocument(url: URL(fileURLWithPath: path))
+                        for p in slice {
+                            if Task.isCancelled { return }
+                            sink.yield((p, doc.flatMap { read($0, p) }))
+                        }
+                    }
+                }
             }
-            return out
-        }.value
+            sink.finish()
+        }
+        var out: [Int: Page] = [:]
+        var done = 0
+        await withTaskCancellationHandler {
+            for await (p, page) in stream {
+                done += 1
+                if let page { out[p] = page }
+                await onPage(p, page, done, pages.count)
+            }
+        } onCancel: { producer.cancel() }
+        return out
+    }
+
+    private static func read(_ doc: PDFDocument, _ p: Int) -> Page? {
+        guard let page = doc.page(at: p - 1), let image = render(page),
+              let lines = try? Capture.ocr(image), !lines.isEmpty else { return nil }
+        return Page(clean: Capture.linesToParagraphs(lines), all: Capture.linesToParagraphs(lines, clean: false))
     }
 
     /// The page as a bitmap about 2400 px on its long side — enough for Vision to read body text from a phone scan.

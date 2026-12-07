@@ -76,7 +76,7 @@ struct PagePickerWindow: View {
                 .controlSize(.small)
                 HStack {
                     Button("Select All") { model.selectAllPages() }.disabled(doc.isEverythingSelected)
-                    Button("Clear") { model.clearPages() }.disabled(doc.selection.isEmpty)
+                    Button("Deselect All") { model.clearPages() }.disabled(doc.selection.isEmpty)
                 }
                 .controlSize(.small)
             }

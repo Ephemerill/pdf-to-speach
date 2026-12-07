@@ -36,8 +36,8 @@ struct ReaderView: View {
                 let pdf = model.pdfExtract?.isTrimmed == true ? model.pdfExtract : nil
                 Menu {
                     Section(done ? "Audio" : "Audio — once it's finished") {
-                        Button("Save a Copy…") { model.exportCopy() }.disabled(!done)
-                        Button("Show in Finder") { model.revealInFinder() }.disabled(!done)
+                        Button("Export Audio (\(model.narration?.format ?? model.format.uppercased()))…") { model.exportAudio() }.disabled(!done)
+                        Button("Export Read-Along Data (JSON)…") { model.exportReadAlong() }.disabled(!done)
                     }
                     if let pdf {
                         Section("PDF") {
@@ -56,11 +56,12 @@ struct ReaderView: View {
         .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, PlayerBar.height + 28) }
     }
 
+    /// The length of the recording itself, whatever the speed (the player bar shows listening time).
     private var subtitle: String {
         if let n = model.narration {
-            return "\(n.voice) · \(Format.time(n.duration)) · \(Format.bytes(n.fileSize)) \(n.format)"
+            return "\(n.voice) · \(Format.time(n.duration)) recording · \(Format.bytes(n.fileSize)) \(n.format)"
         }
-        return "\(timeline.voice) · about \(Format.time(timeline.duration)) · generating…"
+        return "\(timeline.voice) · about \(Format.time(timeline.duration)) recording · generating…"
     }
 
     private func handle(_ key: ReaderTextView.PlayerKey) {
@@ -118,7 +119,8 @@ struct PlayerBar: View {
                         .keyboardShortcut(.downArrow, modifiers: [])
                 }
                 HStack(spacing: 10) {
-                    Text(Format.time(scrub ?? player.currentTime)).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+                    // Both ends read in listening time: at 2× a 10:00 recording is 5:00 from start to end.
+                    Text(Format.time((scrub ?? player.currentTime) / Double(player.rate))).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
                     ZStack {
                         ReadyTrack(timeline: timeline).frame(height: 4).padding(.horizontal, 6).allowsHitTesting(false)
                         Slider(value: Binding(get: { scrub ?? player.currentTime }, set: { scrub = $0 }),
@@ -127,7 +129,7 @@ struct PlayerBar: View {
                         }
                         .controlSize(.small)
                     }
-                    Text(Format.time(player.duration)).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+                    Text(Format.time(player.duration / Double(player.rate))).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
                 }
                 .frame(width: 460)
             }

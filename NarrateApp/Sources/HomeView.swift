@@ -168,7 +168,8 @@ private struct DocumentHeader: View {
     }
 
     private var meta: String {
-        let minutes = Double(doc.words) / (165 * model.speed)
+        // Listening time at the speed it will be played (the player's speed is remembered).
+        let minutes = Double(doc.words) / (165 * model.speed) / Double(model.player.rate)
         var parts: [String] = []
         if doc.isPDF {
             parts.append(doc.isEverythingSelected ? "\(doc.pages) pages" : "\(doc.selection.count) of \(doc.pages) pages")
@@ -177,7 +178,13 @@ private struct DocumentHeader: View {
         } else {
             parts.append("Pasted text")
         }
-        parts.append(doc.words == 0 ? "nothing to read" : "about \(Format.duration(minutes * 60))")
+        let reading = model.ocrPending.count
+        if reading > 0 {
+            parts.append("reading \(reading) scanned page\(reading == 1 ? "" : "s")…")
+            if doc.words > 0 { parts.append("about \(Format.duration(minutes * 60)) so far") }
+        } else {
+            parts.append(doc.words == 0 ? "nothing to read" : "about \(Format.duration(minutes * 60))")
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -363,9 +370,9 @@ private struct StartBar: View {
                 }
             } else if model.generateWhenReady, model.canQueueGeneration {
                 progressCard {
-                    ProgressView(value: model.status == .downloading ? model.kokoro.fraction : nil).progressViewStyle(.linear)
+                    ProgressView(value: queueFraction).progressViewStyle(.linear)
                     HStack {
-                        Text("Starts as soon as the voices are ready")
+                        Text(model.status.isReady ? "Reading scanned pages — starts when they're done" : "Starts as soon as the voices are ready")
                         Spacer()
                         Button("Cancel", role: .cancel) { model.generateWhenReady = false }
                     }
@@ -396,13 +403,22 @@ private struct StartBar: View {
             .glassPanel(cornerRadius: 16)
     }
 
+    private var queueFraction: Double? {
+        if model.status == .downloading { return model.kokoro.fraction }
+        if model.status.isReady, model.ocrTotal > 0 { return Double(model.ocrTotal - model.ocrPending.count) / Double(model.ocrTotal) }
+        return nil
+    }
+
     private var hasPages: Bool { model.document.map { !$0.isPDF || !$0.selection.isEmpty } ?? false }
     private var canStart: Bool { hasPages && (model.canGenerate || model.canQueueGeneration) }
 
     private var help: String {
         if model.document == nil { return "Open something to read first" }
         if !hasPages { return "Choose at least one page to read" }
-        if model.canQueueGeneration { return "The voices are still downloading. Press to start as soon as they're ready." }
+        if model.canQueueGeneration {
+            return model.status.isReady ? "Some of these pages are still being read. Press to start as soon as they're done."
+                                        : "The voices are still downloading. Press to start as soon as they're ready."
+        }
         return "Make the audiobook and start listening (⌘↩)"
     }
 
@@ -471,8 +487,13 @@ private struct PagesPopover: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("What to read").font(.headline)
                 Spacer()
-                if !doc.isEverythingSelected {
-                    Button("Select All") { model.selectAllPages() }.buttonStyle(.link)
+                HStack(spacing: 10) {
+                    if !doc.isEverythingSelected {
+                        Button("Select All") { model.selectAllPages() }.buttonStyle(.link)
+                    }
+                    if !doc.selection.isEmpty {
+                        Button("Deselect All") { model.clearPages() }.buttonStyle(.link)
+                    }
                 }
             }
 
@@ -480,7 +501,7 @@ private struct PagesPopover: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(doc.outlineSource == "bookmarks" ? "Chapters" : "Chapters (found from headings)")
                         .font(.caption).foregroundStyle(.secondary)
-                    ChapterList(doc: doc, maxHeight: 260)
+                    ChapterList(doc: doc, maxHeight: 300)
                 }
                 Divider()
             }
@@ -514,7 +535,7 @@ private struct PagesPopover: View {
         }
         .controlSize(.small)
         .padding(16)
-        .frame(width: 400)
+        .frame(width: 460)
         .onDisappear { if model.rangesText != doc.rangesText { model.applyRanges() } }
     }
 }
@@ -555,24 +576,14 @@ private struct FootnotesChip: View {
 
 // MARK: - Bottom line
 
-/// Where the file goes, and the way to the options that almost never change.
+/// The way to the options that almost never change.
 private struct SaveCaption: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(where_)
-            Text("·").foregroundStyle(.quaternary)
-            SettingsLink { Text("Settings…") }.buttonStyle(.link)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-    }
-
-    private var where_: String {
-        let format = model.format.uppercased()
-        let next = model.document?.path != nil ? "next to the PDF" : "in Downloads"
-        return "Saves \(format == "WAV" ? "a" : "an") \(format) \(next)"
+        SettingsLink { Text("Settings…") }
+            .buttonStyle(.link)
+            .font(.caption)
     }
 }
 
@@ -588,44 +599,118 @@ extension Format {
 
 // MARK: - Shared pieces
 
-/// Checkbox per chapter; ticking one selects its pages, clicking its name jumps the page picker there.
+/// The book's outline as a tree: parts, chapters, and each chapter's sections folded away under a
+/// disclosure arrow. Ticking a part or chapter takes in everything under it; clicking a name ticks
+/// it (or, in the page picker, jumps there).
 struct ChapterList: View {
     @Environment(AppModel.self) private var model
     let doc: SourceDocument
     var maxHeight: CGFloat? = nil
     var onJump: ((Int) -> Void)? = nil
+    /// Rows whose open/closed state differs from the default (parts open, chapters closed).
+    @State private var flipped: Set<Int> = []
+
+    private struct Row { let entry: OutlineEntry; let depth: Int; let kind: Kind; let hasChildren: Bool }
+    private enum Kind { case group, chapter, section }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(doc.outline) { e in
-                    HStack(spacing: 6) {
-                        Toggle(isOn: Binding(get: { doc.isSelected(e) }, set: { model.setSelected(e, $0) })) { EmptyView() }
-                            .toggleStyle(.checkbox).labelsHidden()
-                            .overlay {   // half-ticked when only some of its pages are in
-                                if doc.isPartlySelected(e) {
-                                    Image(systemName: "minus").font(.system(size: 8, weight: .heavy)).foregroundStyle(Color.accentColor)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                        Text(e.title).lineLimit(1).truncationMode(.tail)
-                            .font(e.level == 1 ? .body : .callout)
-                            .foregroundStyle(e.level == 1 ? .primary : .secondary)
-                        Spacer(minLength: 4)
-                        Text(e.first == e.last ? "p. \(e.first)" : "pp. \(e.first)–\(e.last)")
-                            .font(.caption).foregroundStyle(.tertiary).monospacedDigit()
-                    }
-                    .padding(.leading, CGFloat(max(0, e.level - 1)) * 18)
-                    .padding(.vertical, 1)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if let onJump { onJump(e.first) } else { model.setSelected(e, !doc.isSelected(e)) }
-                    }
-                }
+            LazyVStack(alignment: .leading, spacing: 1) {
+                ForEach(visibleRows, id: \.entry.id) { row in rowView(row) }
             }
             .padding(.vertical, 4)
         }
         .frame(maxHeight: maxHeight)
+    }
+
+    private func isOpen(_ r: Row) -> Bool { (r.kind == .group) != flipped.contains(r.entry.id) }
+
+    /// Each entry's depth in the tree, whether anything sits under it, and what kind of heading it
+    /// is: a group of chapters (a part), a chapter, or a section inside one.
+    private var rows: [Row] {
+        let o = doc.outline
+        var stack: [Int] = []              // levels of the open ancestors
+        var depths: [Int] = []
+        for e in o {
+            while let l = stack.last, l >= e.level { stack.removeLast() }
+            depths.append(stack.count)
+            stack.append(e.level)
+        }
+        let hasChildren = o.indices.map { i in i + 1 < o.count && o[i + 1].level > o[i].level }
+        let hasGrandchildren = o.indices.map { i -> Bool in
+            var j = i + 1
+            while j < o.count, o[j].level > o[i].level { if hasChildren[j] { return true }; j += 1 }
+            return false
+        }
+        return o.indices.map { i in
+            let kind: Kind = hasGrandchildren[i] ? .group : (depths[i] > 0 && !hasChildren[i] ? .section : .chapter)
+            return Row(entry: o[i], depth: depths[i], kind: kind, hasChildren: hasChildren[i])
+        }
+    }
+
+    private var visibleRows: [Row] {
+        var out: [Row] = []
+        var closedAt: Int? = nil           // depth of a closed ancestor: hide everything deeper
+        for r in rows {
+            if let c = closedAt { if r.depth > c { continue } else { closedAt = nil } }
+            out.append(r)
+            if r.hasChildren, !isOpen(r) { closedAt = r.depth }
+        }
+        return out
+    }
+
+    @ViewBuilder private func rowView(_ r: Row) -> some View {
+        let e = r.entry
+        HStack(spacing: 4) {
+            Group {
+                if r.hasChildren {
+                    Button { toggleOpen(r) } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(isOpen(r) ? 90 : 0))
+                            .frame(width: 14, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help(isOpen(r) ? "Hide the sections" : "Show the sections")
+                    .accessibilityLabel(isOpen(r) ? "Collapse \(e.title)" : "Expand \(e.title)")
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: 14)
+            Toggle(isOn: Binding(get: { doc.isSelected(e) }, set: { model.setSelected(e, $0) })) { EmptyView() }
+                .toggleStyle(.checkbox).labelsHidden()
+                .overlay {   // half-ticked when only some of its pages are in
+                    if doc.isPartlySelected(e) {
+                        Image(systemName: "minus").font(.system(size: 8, weight: .heavy)).foregroundStyle(Color.accentColor)
+                            .allowsHitTesting(false)
+                    }
+                }
+            title(r).lineLimit(1).truncationMode(.tail).padding(.leading, 2)
+            Spacer(minLength: 4)
+            Text(e.first == e.last ? "p. \(e.first)" : "pp. \(e.first)–\(e.last)")
+                .font(.caption).foregroundStyle(.tertiary).monospacedDigit()
+        }
+        .padding(.leading, CGFloat(r.depth) * 16)
+        .padding(.vertical, r.kind == .section ? 0 : 1)
+        .padding(.top, r.kind == .group && e.id != doc.outline.first?.id ? 6 : 0)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let onJump { onJump(e.first) } else { model.setSelected(e, !doc.isSelected(e)) }
+        }
+    }
+
+    @ViewBuilder private func title(_ r: Row) -> some View {
+        switch r.kind {
+        case .group:   Text(r.entry.title).font(.callout.weight(.semibold))
+        case .chapter: Text(r.entry.title).font(.callout)
+        case .section: Text(r.entry.title).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func toggleOpen(_ r: Row) {
+        if flipped.contains(r.entry.id) { flipped.remove(r.entry.id) } else { flipped.insert(r.entry.id) }
     }
 }
 

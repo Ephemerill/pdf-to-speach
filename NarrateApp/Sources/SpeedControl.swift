@@ -3,11 +3,11 @@ import SwiftUI
 
 /// Playback speed: the player's "1.5×" button opens a small popover with a 1–3× slider that clicks
 /// into place every 0.5×. Clicking the big number there turns it into a field where any speed from
-/// 0.25× to 100× can be typed.
+/// 0.25× to 10× can be typed (faster than that can't be understood).
 enum Speed {
     static let sliderRange: ClosedRange<Float> = 1...3
     static let snaps: [Float] = [1, 1.5, 2, 2.5, 3]
-    static let typedRange: ClosedRange<Float> = 0.25...100
+    static let typedRange: ClosedRange<Float> = 0.25...10
 
     /// 1 → "1×", 1.5 → "1.5×", 1.25 → "1.25×", 40 → "40×".
     static func label(_ r: Float) -> String { number(r) + "×" }
@@ -19,7 +19,7 @@ enum Speed {
         return s
     }
 
-    /// "2.5", "2.5x", "2,5 ×", " 40 " → the number, clamped to what can be played. nil if it isn't one.
+    /// "2.5", "2.5x", "2,5 ×", " 8 " → the number, clamped to what can be played. nil if it isn't one.
     static func parse(_ text: String) -> Float? {
         let t = text.lowercased().replacingOccurrences(of: ",", with: ".")
             .trimmingCharacters(in: CharacterSet(charactersIn: "x× ").union(.whitespaces))
@@ -96,9 +96,9 @@ struct SpeedPopover: View {
     }
 
     private var hint: String {
-        if editing { return "Any speed from 0.25× to 100× · Return to set, Esc to cancel" }
+        if editing { return "Any speed from 0.25× to 10× · Return to set, Esc to cancel" }
         if offScale { return "A typed-in speed · drag the slider to come back to 1–3×" }
-        return "Click the number to type any speed, up to 100×"
+        return "Click the number to type any speed, up to 10×"
     }
 
     @ViewBuilder private var header: some View {

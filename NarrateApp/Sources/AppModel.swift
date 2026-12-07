@@ -50,6 +50,16 @@ final class AppModel {
     /// The page-range field on the document card ("6-13, 24-50"); applied on submit.
     var rangesText = ""
     var isExtracting = false
+    /// Picture-only pages of the open PDF (a scan, a cover, an illustration) that are still being read
+    /// with OCR in the background. The book opens without waiting for them.
+    var ocrPending = IndexSet()
+    var ocrTotal = 0
+    private var ocrTask: Task<Void, Never>?
+    /// Generating has to wait: some of the chosen pages haven't been read yet.
+    var waitsForOCR: Bool {
+        guard let d = document, d.isPDF else { return false }
+        return ocrPending.contains { d.selection.contains($0) }
+    }
     var extractLabel = "Reading PDF…"
 
     var showVoicePicker = false
@@ -116,6 +126,13 @@ final class AppModel {
         return dir
     }()
     static let modelDir = supportDir.appendingPathComponent("models")
+    /// Where finished audiobooks are written. Nothing is saved into the user's own folders unless
+    /// they export it; audiobooks not opened for 30 days are cleared at launch.
+    static let audiobooksDir: URL = {
+        let dir = supportDir.appendingPathComponent("Audiobooks")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
 
     /// The embedded Python runtime and engine script (overridable for development runs outside the bundle).
     static var pythonURL: URL {
@@ -133,6 +150,7 @@ final class AppModel {
         guard !started else { return }
         started = true
         Self.removeHighQualityLeftovers()
+        Self.pruneOldAudiobooks()
         browser.onDownloadedPDF = { [weak self] file in
             self?.showToast("Saved the PDF to Downloads.", isError: false)
             self?.openPDF(file)
@@ -280,21 +298,14 @@ final class AppModel {
                 let r = try await engine.call("extract", ["path": url.path]) { p in
                     if let label = p["label"] as? String { Task { @MainActor in self.extractLabel = label } }
                 }
-                var blocks = r["page_blocks"] as? [[String]] ?? []
+                let blocks = r["page_blocks"] as? [[String]] ?? []
                 var allBlocks = r["page_blocks_all"] as? [[String]] ?? []
-                // Pages that are only pictures (a scan): read them with on-device OCR.
+                if allBlocks.count != blocks.count { allBlocks = blocks }
+                // Pages that are only pictures (a scan, a cover, a cartoon) are read with on-device OCR
+                // after the book is open, so there's no wait to start choosing pages and a voice.
                 let scanned = (r["scanned_pages"] as? [Int] ?? []).filter { blocks.indices.contains($0 - 1) }
-                if !scanned.isEmpty {
-                    let name = url.lastPathComponent
-                    let found = await PDFScan.ocr(path: url.path, pages: scanned) { done, total in
-                        Task { @MainActor in self.extractLabel = "Reading scanned pages of \(name)… \(done + 1) of \(total)" }
-                    }
-                    if allBlocks.count != blocks.count { allBlocks = blocks }
-                    for (p, page) in found { blocks[p - 1] = page.clean; allBlocks[p - 1] = page.all }
-                }
-                guard blocks.contains(where: { !$0.isEmpty }) || allBlocks.contains(where: { !$0.isEmpty }) else {
-                    showToast(scanned.isEmpty ? "No readable text found in that PDF."
-                                              : "No readable text found — the scanned pages couldn't be read.", isError: true); return
+                guard blocks.contains(where: { !$0.isEmpty }) || allBlocks.contains(where: { !$0.isEmpty }) || !scanned.isEmpty else {
+                    showToast("No readable text found in that PDF.", isError: true); return
                 }
                 let outline = (r["outline"] as? [[String: Any]] ?? []).enumerated().map { i, e in
                     OutlineEntry(id: i, title: e["title"] as? String ?? "Untitled", level: e["level"] as? Int ?? 1,
@@ -303,8 +314,12 @@ final class AppModel {
                 setDocument(SourceDocument(pdfName: r["name"] as? String ?? url.lastPathComponent, path: url.path,
                                            pageBlocks: blocks, allBlocks: allBlocks, outline: outline,
                                            outlineSource: r["outline_source"] as? String ?? "none"))
+                if !scanned.isEmpty { readPictures(path: url.path, pages: scanned) }
                 if !outline.isEmpty, blocks.count > 30 {
-                    showToast("Found \(outline.count) chapters — tick the ones you want, or choose pages.", isError: false)
+                    // Count chapters, not every section heading in the outline.
+                    let named = outline.filter { $0.title.lowercased().hasPrefix("chapter") }.count
+                    let n = named >= 2 ? named : outline.filter { $0.level == 1 }.count
+                    showToast("Found \(n) chapters — tick the ones you want, or choose pages.", isError: false)
                 }
             } catch {
                 showToast("Couldn't read that PDF: \(error.localizedDescription)", isError: true)
@@ -323,14 +338,41 @@ final class AppModel {
         setDocument(SourceDocument(name: title, path: nil, pages: 0, paragraphs: paras, method: nil))
     }
 
+    /// OCR the picture-only pages in the background, filling each in as it's read. A Generate pressed
+    /// meanwhile waits only if it needs one of those pages, and starts by itself once they're in.
+    private func readPictures(path: String, pages: [Int]) {
+        ocrPending = IndexSet(pages); ocrTotal = pages.count
+        ocrTask = Task {
+            let found = await PDFScan.ocr(path: path, pages: pages) { [weak self] p, text, _, _ in
+                guard let self, self.document?.path == path else { return }
+                if let text { self.document?.fillPage(p, clean: text.clean, all: text.all) }
+                self.ocrPending.remove(p)
+                if self.generateWhenReady, self.canGenerate { self.generateWhenReady = false; self.generate() }
+            }
+            guard !Task.isCancelled, document?.path == path else { return }
+            ocrPending = []
+            if found.isEmpty, document?.words == 0 {
+                showToast("No readable text found — the scanned pages couldn't be read.", isError: true)
+                clearDocument()
+            }
+        }
+    }
+
+    private func stopReadingPictures() {
+        ocrTask?.cancel(); ocrTask = nil
+        ocrPending = []; ocrTotal = 0
+        if generateWhenReady, status.isReady { generateWhenReady = false }
+    }
+
     private func setDocument(_ doc: SourceDocument) {
+        stopReadingPictures()
         var doc = doc
         doc.skipsNotes = skipNotes
         document = doc
         rangesText = doc.isPDF ? doc.rangesText : ""
     }
 
-    func clearDocument() { document = nil; rangesText = "" }
+    func clearDocument() { stopReadingPictures(); document = nil; rangesText = "" }
 
     // MARK: - Choosing pages
 
@@ -373,6 +415,8 @@ final class AppModel {
     func reopen(sidecar: URL) {
         do {
             let n = try Narration.load(sidecar: sidecar)
+            // Opening it counts as using it: the 30-day clean-up of the audiobook folder goes by this.
+            for p in [n.path, n.sidecarURL.path] { try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: p) }
             narration = n
             script = nil
             try openReader(Timeline(narration: n))
@@ -559,9 +603,12 @@ final class AppModel {
 
     // MARK: - Generation
 
-    var canGenerate: Bool { status.isReady && document != nil && !isGenerating && !isExtracting }
+    var canGenerate: Bool { status.isReady && document != nil && !isGenerating && !isExtracting && !waitsForOCR }
     /// The voices are still coming: Generate can be pressed anyway and starts once they're in.
-    var canQueueGeneration: Bool { (status == .downloading || status == .loading || status == .starting) && document != nil && !isExtracting }
+    var canQueueGeneration: Bool {
+        guard document != nil, !isExtracting, !isGenerating else { return false }
+        return status == .downloading || status == .loading || status == .starting || (status.isReady && waitsForOCR)
+    }
 
     /// What's being narrated — kept so a voice switch can narrate the same thing again.
     private struct Script {
@@ -602,8 +649,7 @@ final class AppModel {
         if canQueueGeneration { generateWhenReady.toggle(); return }
         guard canGenerate, let doc = document else { return }
         if doc.isPDF, doc.selection.isEmpty { showToast("Choose at least one page or chapter first.", isError: true); return }
-        let folder = doc.path.map { ($0 as NSString).deletingLastPathComponent }
-            ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].path
+        let folder = Self.audiobooksDir.path
         var stem = (doc.isPDF ? (doc.name as NSString).deletingPathExtension : doc.name)
             .replacing(regex: #"[\\/:*?"<>|]+"#, with: " ").trimmingCharacters(in: .whitespaces)
         stem = String(stem.prefix(80))
@@ -657,7 +703,7 @@ final class AppModel {
                 try? n.writeSidecar()
                 narration = n
                 if !showReader { try openReader(Timeline(narration: n)); cleanupChunks() }
-                showToast("Saved \(n.name) — AirDrop it to your phone from the toolbar.", isError: false)
+                showToast("Finished. Use Export to keep a copy, or AirDrop it to your phone.", isError: false)
             } catch {
                 guard job?.id == j.id else { return }       // a cancelled, superseded job: nothing to say
                 job = nil
@@ -730,10 +776,10 @@ final class AppModel {
             return
         }
         if script == nil, let n = narration ?? lastNarration {
-            // A reopened audiobook: narrate its own text again, saved next to it.
+            // A reopened audiobook: narrate its own text again, into the app's audiobook folder.
             let stem = (n.name as NSString).deletingPathExtension.components(separatedBy: " – ").first ?? n.title
             script = Script(title: n.title, paragraphs: t.paragraphs.map { $0.joined(separator: " ") },
-                            folder: (n.path as NSString).deletingLastPathComponent, stem: stem, speed: speed)
+                            folder: Self.audiobooksDir.path, stem: stem, speed: speed)
         }
         guard script != nil else { return }
         if chunkDir == nil { chunkDir = FileManager.default.temporaryDirectory.appendingPathComponent("narrate-\(UUID().uuidString)") }
@@ -859,10 +905,6 @@ final class AppModel {
         if !isGenerating { cleanupChunks() }
     }
 
-    func revealInFinder() {
-        guard let n = narration else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([n.url])
-    }
 
     // MARK: - Getting the audio onto other devices
 
@@ -875,23 +917,57 @@ final class AppModel {
         service.perform(withItems: [n.url])
     }
 
-    /// Save a copy of the audio file somewhere else (iCloud Drive is the other easy route to a phone).
-    func exportCopy() {
+    /// Save the audio file somewhere of the user's choosing (iCloud Drive is the other easy route to
+    /// a phone). Until then it only lives in the app's own folder.
+    func exportAudio() {
         guard let n = narration else { return }
         let panel = NSSavePanel()
-        panel.title = "Export Audiobook"
-        panel.message = "Choose where to save a copy of the audio. Save it in iCloud Drive to open it from the Files app on your phone."
+        panel.title = "Export Audio"
+        panel.message = "Save the audiobook as \(n.format). Save it in iCloud Drive to open it from the Files app on your phone."
         panel.nameFieldStringValue = n.name
         panel.canCreateDirectories = true
         if let type = UTType(filenameExtension: n.url.pathExtension) { panel.allowedContentTypes = [type] }
         guard panel.runModal() == .OK, let dest = panel.url else { return }
+        export(to: dest) { try FileManager.default.copyItem(at: n.url, to: dest) }
+    }
+
+    /// Save the read-along data (text with word timings) as JSON. Saved next to the exported audio
+    /// with the name offered, dropping either file on Narrate reopens the book with read-along.
+    func exportReadAlong() {
+        guard let n = narration else { return }
+        let panel = NSSavePanel()
+        panel.title = "Export Read-Along Data"
+        panel.message = "Save the text and word timings as JSON. Keep it next to the exported audio to reopen the book in Narrate with read-along."
+        panel.nameFieldStringValue = (n.name as NSString).deletingPathExtension + ".narrate.json"
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+        export(to: dest) { try JSONEncoder().encode(n).write(to: dest) }
+    }
+
+    private func export(to dest: URL, _ write: () throws -> Void) {
         do {
             if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
-            try FileManager.default.copyItem(at: n.url, to: dest)
-            showToast("Saved a copy to \(dest.deletingLastPathComponent().lastPathComponent).", isError: false)
+            try write()
+            showToast("Saved “\(dest.lastPathComponent)” to \(dest.deletingLastPathComponent().lastPathComponent).", isError: false)
         } catch {
-            showToast("Couldn't save the copy: \(error.localizedDescription)", isError: true)
+            showToast("Couldn't save it: \(error.localizedDescription)", isError: true)
         }
+    }
+
+    /// Audiobooks live in the app's folder only until they've gone unopened for 30 days.
+    private static func pruneOldAudiobooks() {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
+        let keys: [URLResourceKey] = [.contentAccessDateKey, .contentModificationDateKey]
+        guard let files = try? fm.contentsOfDirectory(at: audiobooksDir, includingPropertiesForKeys: keys) else { return }
+        var removed = 0
+        for f in files {
+            let v = try? f.resourceValues(forKeys: Set(keys))
+            let last = max(v?.contentAccessDate ?? .distantPast, v?.contentModificationDate ?? .distantPast)
+            if last < cutoff, (try? fm.removeItem(at: f)) != nil { removed += 1 }
+        }
+        if removed > 0 { log.info("pruned \(removed) old audiobook files") }
     }
 
     // MARK: - Saving the chosen pages as a PDF
