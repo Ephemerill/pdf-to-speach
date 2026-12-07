@@ -6,6 +6,27 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.1</title>
+      <pubDate>Mon, 07 Dec 2026 20:38:57 GMT</pubDate>
+      <sparkle:version>10</sparkle:version>
+      <sparkle:shortVersionString>2.7.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>A simpler start screen</h3>
+<ul>
+<li>The screen you see before listening is rebuilt around the voice. Open a PDF, paste a link or paste text at the top; the voice sits in the middle; <b>Generate Audiobook</b> is right underneath.</li>
+<li><b>Paste Link</b> and <b>Paste Text</b> read what&#x27;s on your clipboard straight away.</li>
+<li>Choosing chapters or pages now lives under <b>Read</b>, and skipping footnotes under <b>Footnotes</b>, each one click away.</li>
+<li>Reading speed, file format and update checks moved to <i>Narrate ▸ Settings…</i> (⌘,).</li>
+</ul>
+<h3>Living voices</h3>
+<ul>
+<li>Every voice is now a glowing orb with its own character: some swirl fast and flicker, some drift slowly and glow softly. Click the orb to see all sixteen and hover one to hear it.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.1/Narrate.zip" type="application/octet-stream" sparkle:edSignature="s4o7RY/C7ikp4i867ZrIlXluJ8Vu/kvH45N18UOTQ2DXt48lVB3otWTL10RPZPf97H+K6L+GCuZQgKfyDAErDA==" length="133781878" />
+    </item>
+    <item>
       <title>Narrate 2.7</title>
       <pubDate>Mon, 07 Dec 2026 20:12:50 GMT</pubDate>
       <sparkle:version>9</sparkle:version>
