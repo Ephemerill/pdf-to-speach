@@ -10,9 +10,8 @@ struct SpeedReadView: View {
     let timeline: Timeline
     @State private var words = WordIndex()
 
-    /// Where the focus letter sits across the width: a touch left of centre, so the average word
-    /// (whose focus letter is about a third of the way in) looks centred.
-    private static let focusX: CGFloat = 0.46
+    /// Where the focus letter (and the ticks marking it) sits across the width: the middle.
+    private static let focusX: CGFloat = 0.5
     private static let size: CGFloat = 60
     static let font: NSFont = {
         let base = NSFont.systemFont(ofSize: size)
@@ -23,7 +22,8 @@ struct SpeedReadView: View {
         let word = words.word(at: model.player.currentTime, in: timeline)
         GeometryReader { geo in
             let x = (geo.size.width * Self.focusX).rounded()
-            let midY = (geo.size.height - PlayerBar.height) / 2
+            // The middle of the open space: between the top and the floating player bar (and its margin).
+            let midY = ((geo.size.height - PlayerBar.height - 16) / 2).rounded()
             ZStack(alignment: .topLeading) {
                 guides(width: geo.size.width, x: x, midY: midY)
                 if let word {
@@ -33,7 +33,7 @@ struct SpeedReadView: View {
                         .font(Font(Self.font))
                         .foregroundStyle(.primary)
                         .fixedSize()
-                        .offset(x: x - lead, y: midY - Self.lineHeight / 2)
+                        .offset(x: x - lead, y: midY - Self.baselineDrop)
                         .accessibilityLabel(word)
                 }
             }
@@ -67,8 +67,10 @@ struct SpeedReadView: View {
         .allowsHitTesting(false)
     }
 
-    /// The height SwiftUI gives one line of the font, to centre the word between the rules.
-    private static let lineHeight: CGFloat = ceil(font.ascender - font.descender + font.leading)
+    /// From the top of the line to where the letters' visual middle is (halfway between the middle
+    /// of the lowercase and of the capitals), so words sit centred between the rules rather than
+    /// their line box, which carries extra room for ascenders and descenders.
+    private static let baselineDrop: CGFloat = font.ascender - (font.xHeight + font.capHeight) / 4
 
     private static func width(_ s: String) -> CGFloat {
         s.isEmpty ? 0 : (s as NSString).size(withAttributes: [.font: font]).width
