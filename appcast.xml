@@ -6,6 +6,20 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.4</title>
+      <pubDate>Mon, 07 Dec 2026 23:36:33 GMT</pubDate>
+      <sparkle:version>13</sparkle:version>
+      <sparkle:shortVersionString>2.7.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Speed reading, centred</h3>
+<ul>
+<li>The focus letter and its marks now sit in the exact middle of the window, and each word is centred between the lines.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.4/Narrate.zip" type="application/octet-stream" sparkle:edSignature="FEvERjfc6030sPlKLtJukKMA057C2s7tbEF0/ljQowXNrCvdrdQoIQO/5hRxMCVIdIi9uyOD5cW8F2Vi1o0oBw==" length="133826736" />
+    </item>
+    <item>
       <title>Narrate 2.7.3</title>
       <pubDate>Mon, 07 Dec 2026 22:44:29 GMT</pubDate>
       <sparkle:version>12</sparkle:version>
