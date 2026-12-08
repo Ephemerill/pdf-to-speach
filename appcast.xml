@@ -6,6 +6,22 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.7</title>
+      <pubDate>Tue, 08 Dec 2026 18:28:52 GMT</pubDate>
+      <sparkle:version>16</sparkle:version>
+      <sparkle:shortVersionString>2.7.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Search inside a book</h3>
+<ul>
+<li><b>Find any spot and play from there</b> (the magnifying glass in the reader, or ⌘F). Type a name or a phrase and the passages that use it appear as you type, each with its chapter and the time it starts. Click one, or pick it with ↑/↓ and press Return, to play from that sentence.</li>
+<li><b>Search by meaning</b>: press Return and Apple&#x27;s on-device model works out what you&#x27;re asking, so &quot;is it ever okay to lie to protect someone&quot; finds Kant&#x27;s ethics of duty, even though those words aren&#x27;t in it. If nothing in the book is really about your search, it says so and shows the closest passages.</li>
+<li><b>Stays on your Mac</b>: the book is indexed in memory when you first search (about a second for a long book) and nothing is sent anywhere or saved to disk. Searching by meaning needs macOS 26 with Apple Intelligence turned on; without it, search still finds the book&#x27;s words.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.7/Narrate.zip" type="application/octet-stream" sparkle:edSignature="Wz7Zea9elM9bkP0dkVx73zdQUxgjsb6h9oCdfawdvGfFzdbKuNB0Lm9DDg0iWx8M+lqFgeCmpvWC3YxhXj0QCw==" length="134370674" />
+    </item>
+    <item>
       <title>Narrate 2.7.6</title>
       <pubDate>Tue, 08 Dec 2026 04:20:19 GMT</pubDate>
       <sparkle:version>15</sparkle:version>
