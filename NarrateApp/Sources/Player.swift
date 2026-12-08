@@ -73,6 +73,8 @@ final class Player {
     init() {
         queue.actionAtItemEnd = .advance
         queue.automaticallyWaitsToMinimizeStalling = false
+        // For testing the app while other audio plays (set with `defaults write <bundle id> testingMuted -bool YES`).
+        queue.isMuted = UserDefaults.standard.bool(forKey: "testingMuted")
         timeObserver = queue.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }

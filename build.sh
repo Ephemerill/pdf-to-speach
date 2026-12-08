@@ -85,6 +85,7 @@ echo "▸ Compiling Swift ($ARCH)…"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Frameworks"
 xcrun swiftc -O -parse-as-library -swift-version 5 -target "${ARCH}-apple-macos${MIN_MACOS}" \
   -module-cache-path "$MODCACHE" -F "$SPARKLE" -framework Sparkle \
+  -Xlinker -weak_framework -Xlinker FoundationModels \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   NarrateApp/Sources/*.swift -o "$CONTENTS/MacOS/Narrate"
 # The voice orbs' shader → default.metallib (SwiftUI's ShaderLibrary.default).
