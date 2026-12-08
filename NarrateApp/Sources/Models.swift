@@ -461,6 +461,16 @@ final class Timeline {
         return max(0, chunks.count - 1)
     }
 
+    /// The chunk holding a word (by its position in reading order), and the word's place in it.
+    func locate(word g: Int) -> (chunk: Int, offset: Int) {
+        var n = 0
+        for c in chunks {
+            if g < n + c.wordCount { return (c.index, g - n) }
+            n += c.wordCount
+        }
+        return (max(0, chunks.count - 1), 0)
+    }
+
     /// The word being spoken at `time`, by its position in reading order.
     func wordIndex(at time: Double) -> Int {
         let starts = wordStarts()

@@ -95,6 +95,7 @@ final class AppModel {
 
     // Output
     var timeline: Timeline?          // what the reader shows (streams in during generation)
+    let search = BookSearch()        // search inside the book in the reader
     var narration: Narration?        // the finished, encoded file (nil until generation completes)
     var showReader = false
     private var chunkDir: URL?
@@ -1213,6 +1214,7 @@ final class AppModel {
         player.onTick = { [weak self] in self?.switchTick(); self?.notePlayback() }
         player.load(t)
         timeline = t
+        search.attach(t)
         showReader = true
         lastPlayTouch = Date()                  // opening it counted already
         player.play()
@@ -1245,6 +1247,7 @@ final class AppModel {
         voiceSwitch = nil
         showReader = false
         timeline = nil
+        search.attach(nil)
         narration = nil
         lastNarration = nil
         script = nil

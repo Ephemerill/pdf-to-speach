@@ -16,6 +16,14 @@ struct ReaderView: View {
         .overlay { if speedReading { SpeedReadView(timeline: timeline).transition(.opacity) } }
         .animation(.easeInOut(duration: 0.2), value: speedReading)
         .overlay(alignment: .bottom) { PlayerBar(timeline: timeline) }
+        .overlay(alignment: .topTrailing) {
+            if model.search.isPresented {
+                SearchPanel(timeline: timeline)
+                    .padding(.top, 12).padding(.trailing, 16).padding(.bottom, PlayerBar.height + 28)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .topTrailing)))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: model.search.isPresented)
         .background(.background)
         .navigationTitle(timeline.title)
         .navigationSubtitle(subtitle)
@@ -25,6 +33,10 @@ struct ReaderView: View {
                     .help(model.isGenerating ? "Stop and go back" : "Back to start")
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button { if model.search.isPresented { model.search.isPresented = false } else { model.search.show() } } label: {
+                    Label("Search", systemImage: "magnifyingglass")
+                }
+                    .help("Search this book, by words or by meaning (⌘F)")
                 let done = model.narration != nil
                 let waiting = "Available once the audiobook is finished"
                 Button { model.airDrop() } label: { Label("AirDrop", systemImage: "iphone.and.arrow.forward") }
@@ -123,6 +135,8 @@ struct PlayerBar: View {
     static let height: CGFloat = 96
 
     private var player: Player { model.player }
+    /// The bare-key shortcuts (space, arrows) would take those keys from the search field.
+    private var keys: Bool { !model.search.isPresented }
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
@@ -134,9 +148,9 @@ struct PlayerBar: View {
             VStack(spacing: 6) {
                 HStack(spacing: 22) {
                     transport("backward.frame.fill", size: 13, help: "Previous paragraph (↑)") { model.jumpParagraph(-1) }
-                        .keyboardShortcut(.upArrow, modifiers: [])
+                        .keyboardShortcut(keys ? KeyboardShortcut(.upArrow, modifiers: []) : nil)
                     transport("gobackward.10", size: 19, help: "Back 10 seconds (←)") { player.skip(by: -10) }
-                        .keyboardShortcut(.leftArrow, modifiers: [])
+                        .keyboardShortcut(keys ? KeyboardShortcut(.leftArrow, modifiers: []) : nil)
                     Button { player.toggle() } label: {
                         ZStack {
                             if player.isWaiting {
@@ -152,11 +166,11 @@ struct PlayerBar: View {
                         .contentShape(Circle())
                     }
                     .buttonStyle(.plain).help(player.isWaiting ? "Waiting for this part to be generated…" : player.isPlaying ? "Pause (space)" : "Play (space)")
-                    .keyboardShortcut(.space, modifiers: [])
+                    .keyboardShortcut(keys ? KeyboardShortcut(.space, modifiers: []) : nil)
                     transport("goforward.10", size: 19, help: "Forward 10 seconds (→)") { player.skip(by: 10) }
-                        .keyboardShortcut(.rightArrow, modifiers: [])
+                        .keyboardShortcut(keys ? KeyboardShortcut(.rightArrow, modifiers: []) : nil)
                     transport("forward.frame.fill", size: 13, help: "Next paragraph (↓)") { model.jumpParagraph(1) }
-                        .keyboardShortcut(.downArrow, modifiers: [])
+                        .keyboardShortcut(keys ? KeyboardShortcut(.downArrow, modifiers: []) : nil)
                 }
                 PlayerClock(timeline: timeline)
             }

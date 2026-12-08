@@ -68,11 +68,15 @@ final class Player {
     private var itemObserver: NSKeyValueObservation?
     private var itemChunk: [ObjectIdentifier: Int] = [:]
     private var queuedThrough = -1               // highest chunk index currently in the queue
-    private var pendingSeek: (chunk: Int, within: Double)?
+    /// Parked on a chunk still being made. `word` (within the chunk), when set, wins over `within`:
+    /// the time was only an estimate, the word is what was asked for.
+    private var pendingSeek: (chunk: Int, within: Double, word: Int?)?
 
     init() {
         queue.actionAtItemEnd = .advance
         queue.automaticallyWaitsToMinimizeStalling = false
+        // For testing the app while other audio plays (set with `defaults write <bundle id> testingMuted -bool YES`).
+        queue.isMuted = UserDefaults.standard.bool(forKey: "testingMuted")
         timeObserver = queue.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -109,7 +113,12 @@ final class Player {
         guard let t = timeline else { return }
         if let seek = pendingSeek, seek.chunk == index {
             pendingSeek = nil
-            enqueue(from: index, seekWithin: seek.within)
+            var within = seek.within
+            if let w = seek.word, t.chunks[index].words.indices.contains(w) {
+                within = t.chunks[index].words[w].start
+                if currentChunk == index { self.within = within }
+            }
+            enqueue(from: index, seekWithin: within)
             if isWaiting { isWaiting = false; if isPlaying { queue.rate = rate } }
             return
         }
@@ -167,10 +176,21 @@ final class Player {
             queue.pause()
             queue.removeAllItems(); itemChunk.removeAll(); queuedThrough = -1
             currentChunk = k
-            pendingSeek = (k, within)
+            pendingSeek = (k, within, nil)
             isWaiting = isPlaying
             onNeedChunk?(k)
         }
+    }
+
+    /// Seeks to a word (by its position in reading order). Where the word's audio isn't made yet,
+    /// playback starts on that word once it is, not at the estimated time.
+    func seek(toWord g: Int) {
+        guard let t = timeline else { return }
+        let starts = t.wordStarts()
+        guard starts.indices.contains(g) else { return }
+        seek(to: starts[g])
+        let (k, offset) = t.locate(word: g)
+        if let p = pendingSeek, p.chunk == k { pendingSeek = (k, p.within, offset) }
     }
 
     func skip(by delta: Double) { seek(to: currentTime + delta) }
