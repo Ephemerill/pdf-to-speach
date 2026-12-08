@@ -19,7 +19,7 @@ struct ReaderView: View {
         .overlay(alignment: .topTrailing) {
             if model.search.isPresented {
                 SearchPanel(timeline: timeline)
-                    .padding(.top, 12).padding(.trailing, 16)
+                    .padding(.top, 12).padding(.trailing, 16).padding(.bottom, PlayerBar.height + 28)
                     .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .topTrailing)))
             }
         }
@@ -33,7 +33,9 @@ struct ReaderView: View {
                     .help(model.isGenerating ? "Stop and go back" : "Back to start")
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { model.search.isPresented.toggle() } label: { Label("Search", systemImage: "magnifyingglass") }
+                Button { if model.search.isPresented { model.search.isPresented = false } else { model.search.show() } } label: {
+                    Label("Search", systemImage: "magnifyingglass")
+                }
                     .help("Search this book, by words or by meaning (⌘F)")
                 let done = model.narration != nil
                 let waiting = "Available once the audiobook is finished"

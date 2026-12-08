@@ -45,15 +45,22 @@ struct SearchPanel: View {
                             ForEach(Array(search.results.enumerated()), id: \.element.id) { i, m in
                                 SearchRow(match: m, index: search.index, timeline: timeline, rate: Double(model.player.rate),
                                           selected: selection == i) { play(m) }
-                                    .id(i)
                             }
                         }
                         .padding(6)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                     }
-                    .frame(height: min(max(listHeight, 1), 440))
+                    // As tall as the results, up to 440pt, and less where the window is short (the
+                    // panel stops above the player bar).
+                    .frame(maxHeight: min(max(listHeight, 1), 440))
                     .scrollBounceBehavior(.basedOnSize)
-                    .onChange(of: selection) { _, s in if let s { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(s) } } }
+                    .onChange(of: selection) { _, s in
+                        if let s, search.results.indices.contains(s) {
+                            withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(search.results[s].id) }
+                        }
+                    }
+                    // A new search starts at the top of its list.
+                    .onChange(of: search.resultsQuery) { if let top = search.results.first?.id { proxy.scrollTo(top, anchor: .top) } }
                 }
             }
         }
@@ -61,9 +68,18 @@ struct SearchPanel: View {
         // Glass alone lets the book's text show through the results; a wash of the window colour keeps them legible.
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.7), in: RoundedRectangle(cornerRadius: 20))
         .glassPanel(cornerRadius: 20)
+        .background {
+            // Esc closes the panel wherever the focus is (after a click in the book, the field no
+            // longer has it, and the text view would take Esc for itself).
+            Button("Close Search") { search.isPresented = false }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
         .onAppear { fieldFocused = true }
+        .onChange(of: search.focusRequest) { fieldFocused = true }
         .onExitCommand { search.isPresented = false }
         .onChange(of: search.results) { selection = nil }
+        .onChange(of: search.query) { selection = nil }
         .animation(.easeOut(duration: 0.18), value: search.results)
     }
 
@@ -74,6 +90,7 @@ struct SearchPanel: View {
     }
 
     private func submit() {
+        search.catchUp()        // Return right after a keystroke acts on what's typed, not the last results
         if let s = selection, search.results.indices.contains(s) { play(search.results[s]) }
         else if search.stage != .idle { return }
         else if search.canSearchByMeaning { search.searchByMeaning() }
@@ -81,9 +98,7 @@ struct SearchPanel: View {
     }
 
     private func play(_ m: SearchMatch) {
-        let starts = timeline.wordStarts()
-        guard starts.indices.contains(m.snippetStart) else { return }
-        model.player.seek(to: starts[m.snippetStart])
+        model.player.seek(toWord: m.snippetStart)
         if !model.player.isPlaying { model.player.play() }
         search.isPresented = false
     }
@@ -110,6 +125,8 @@ private struct SearchStatus: View {
                 Image(systemName: "info.circle"); Text(note)
             } else if search.isRankedByMeaning {
                 Image(systemName: "sparkles").foregroundStyle(.tint); Text("Ranked by meaning, on this Mac")
+            } else if search.results.isEmpty && search.resultsQuery != q {
+                Text(" ")       // the search for what was just typed is a moment away: don't flash "no passage"
             } else if search.results.isEmpty {
                 Text(search.canSearchByMeaning ? "No passage uses these words. Press Return to search by meaning."
                                                : "No passage uses these words.")

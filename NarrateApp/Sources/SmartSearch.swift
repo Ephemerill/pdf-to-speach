@@ -144,20 +144,25 @@ private actor SmartModel {
 
     func rate(_ query: String, passages: [String]) async throws -> [Int: Int] {
         var out: [Int: Int] = [:]
-        try await rate(query, passages, 0..<passages.count, into: &out)
+        var retries = 3
+        try await rate(query, passages, 0..<passages.count, into: &out, retries: &retries)
         // Passages it left out of its list get one more, smaller try.
         let missing = passages.indices.filter { out[$0] == nil }
         if !missing.isEmpty && missing.count <= 4 && missing.count < passages.count {
             var again: [Int: Int] = [:]
-            try? await rate(query, missing.map { passages[$0] }, 0..<missing.count, into: &again)
+            var none = 0
+            try? await rate(query, missing.map { passages[$0] }, 0..<missing.count, into: &again, retries: &none)
             for (k, v) in again { out[missing[k]] = v }
         }
         return out
     }
 
     /// Rates `passages[range]`. If the model won't read a batch (a passage it refuses, or one that
-    /// trips the length limits), the batch is halved and retried, so one passage loses only its own score.
-    private func rate(_ query: String, _ passages: [String], _ range: Range<Int>, into out: inout [Int: Int]) async throws {
+    /// trips the length limits), the batch is halved and retried, so one passage loses only its own
+    /// score. At most `retries` times in all: when it's the search itself the model balks at, every
+    /// half fails the same way, and halving down to single passages would be two dozen calls.
+    private func rate(_ query: String, _ passages: [String], _ range: Range<Int>, into out: inout [Int: Int],
+                      retries: inout Int) async throws {
         try Task.checkCancellation()
         var prompt = "Search: \(query)\n\nPassages:\n"
         for (i, p) in passages[range].enumerated() { prompt += "[\(i + 1)] \(p)\n" }
@@ -166,10 +171,11 @@ private actor SmartModel {
             let session = LanguageModelSession(model: model, instructions: Self.rateInstructions)
             let r = try await session.respond(to: prompt, options: options(8 * range.count + 24))
             for (k, v) in SmartSearch.parseRatings(r.content, count: range.count) { out[range.lowerBound + k] = v }
-        } catch where Self.isAboutTheText(error) && range.count > 1 {
+        } catch where Self.isAboutTheText(error) && range.count > 1 && retries > 0 {
+            retries -= 1
             let mid = range.lowerBound + range.count / 2
-            try await rate(query, passages, range.lowerBound..<mid, into: &out)
-            try await rate(query, passages, mid..<range.upperBound, into: &out)
+            try await rate(query, passages, range.lowerBound..<mid, into: &out, retries: &retries)
+            try await rate(query, passages, mid..<range.upperBound, into: &out, retries: &retries)
         } catch where Self.isAboutTheText(error) {
             return      // one passage it won't rate: it keeps its keyword place
         }
@@ -178,12 +184,14 @@ private actor SmartModel {
     /// Failures caused by what's in the passages (rather than the model being unavailable), worth
     /// retrying on fewer of them. macOS 27 reports them as LanguageModelError, macOS 26 as GenerationError.
     private static func isAboutTheText(_ e: Error) -> Bool {
+        #if compiler(>=6.4)     // LanguageModelError is in the macOS 27 SDK (Xcode 27); older SDKs build without it
         if #available(macOS 27, *), let l = e as? LanguageModelError {
             switch l {
             case .contextSizeExceeded, .guardrailViolation, .refusal: return true
             default: return false
             }
         }
+        #endif
         if let g = e as? LanguageModelSession.GenerationError {
             switch g {
             case .guardrailViolation, .refusal, .exceededContextWindowSize, .decodingFailure: return true

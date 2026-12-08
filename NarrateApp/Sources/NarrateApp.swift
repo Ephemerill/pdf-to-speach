@@ -32,8 +32,8 @@ struct NarrateApp: App {
                 Button("New Document") { model.closeReader() }.keyboardShortcut("n").disabled(!model.showReader)
             }
             CommandGroup(after: .textEditing) {
-                Button("Search Book…") { model.search.isPresented = true }.keyboardShortcut("f")
-                    .disabled(!model.showReader)
+                Button("Search Book…") { model.search.show() }.keyboardShortcut("f")
+                    .disabled(!model.showReader || model.showLibrary)
             }
             CommandGroup(after: .pasteboard) {
                 Button("Choose Voice…") { model.showVoicePicker = true }.keyboardShortcut("v", modifiers: [.command, .shift])

@@ -24,6 +24,12 @@ final class BookSearch {
         didSet { if query != oldValue { typed() } }
     }
     private(set) var results: [SearchMatch] = []
+    /// The (trimmed) search `results` are for: for a moment after a keystroke, the previous one.
+    private(set) var resultsQuery = ""
+    /// The search the latest keyword search was started for (edits that only add spaces don't redo it).
+    private var searchedQuery = ""
+    /// Bumped to put the cursor in the search field (⌘F while the panel is already open).
+    private(set) var focusRequest = 0
     private(set) var isIndexing = false
     private(set) var stage: Stage = .idle
     /// The search the results were ranked by meaning for (nil while they're keyword matches).
@@ -46,15 +52,23 @@ final class BookSearch {
     var isRankedByMeaning: Bool { rankedQuery != nil && rankedQuery == trimmedQuery }
     var canSearchByMeaning: Bool { smart == .available && index != nil && !trimmedQuery.isEmpty && !isRankedByMeaning }
 
+    /// Opens the panel, or puts the cursor back in its field if it's open.
+    func show() {
+        isPresented = true
+        focusRequest += 1
+    }
+
     /// A new book in the reader (or none): forget the last one's index and search.
     func attach(_ t: Timeline?) {
         guard t !== timeline else { return }
         buildTask?.cancel(); typingTask?.cancel(); smartTask?.cancel()
+        buildTask = nil; typingTask = nil; smartTask = nil
         timeline = t
         index = nil; isIndexing = false
         isPresented = false
         query = ""
-        results = []; stage = .idle; rankedQuery = nil; note = nil
+        results = []; resultsQuery = ""; searchedQuery = ""
+        stage = .idle; rankedQuery = nil; note = nil
     }
 
     private func opened() {
@@ -69,19 +83,23 @@ final class BookSearch {
             self.index = built
             self.isIndexing = false
             self.buildTask = nil
-            if !self.trimmedQuery.isEmpty { self.typed() }
+            if !self.trimmedQuery.isEmpty { self.typed(force: true) }
         }
     }
 
     // MARK: By words, as you type
 
-    private func typed() {
-        smartTask?.cancel(); smartTask = nil
-        stage = .idle; note = nil
-        if !isRankedByMeaning { rankedQuery = nil }
-        typingTask?.cancel()
+    private func typed(force: Bool = false) {
         let q = trimmedQuery
-        guard let index, !q.isEmpty else { results = []; return }
+        // Spaces added or taken away at the ends change nothing: keep the results (and a ranking by
+        // meaning, or one under way).
+        guard force || q != searchedQuery else { return }
+        smartTask?.cancel(); smartTask = nil
+        stage = .idle; note = nil; rankedQuery = nil
+        typingTask?.cancel(); typingTask = nil
+        guard let index else { return }          // searched once the index is ready
+        searchedQuery = q
+        guard !q.isEmpty else { results = []; resultsQuery = ""; return }
         typingTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(90))     // one search per pause, not per key
             guard !Task.isCancelled else { return }
@@ -90,7 +108,19 @@ final class BookSearch {
             }.value
             guard let self, !Task.isCancelled, self.trimmedQuery == q else { return }
             self.results = found
+            self.resultsQuery = q
         }
+    }
+
+    /// Makes sure `results` are for what's in the field right now (Return straight after a keystroke
+    /// must not act on the previous search's results). A keyword search takes milliseconds.
+    func catchUp() {
+        let q = trimmedQuery
+        guard let index, resultsQuery != q, stage == .idle else { return }
+        typingTask?.cancel(); typingTask = nil
+        searchedQuery = q
+        results = q.isEmpty ? [] : index.search(index.query(q), limit: Self.resultLimit)
+        resultsQuery = q
     }
 
     // MARK: By meaning, on Return
@@ -120,6 +150,7 @@ final class BookSearch {
             }.value
             guard !Task.isCancelled else { return }
             self.results = Array(candidates.prefix(Self.resultLimit))
+            self.resultsQuery = q
             guard !candidates.isEmpty else { self.finishSmart(q, ownWords: ownWords, best: nil, answered: answered); return }
 
             // 2. Which of those are about it: the first dozen, shown as soon as they're rated, then
@@ -133,6 +164,9 @@ final class BookSearch {
                     for (k, v) in r { ratings[batch + k] = v }
                 }
                 guard !Task.isCancelled else { return }
+                // Nothing rated in the first dozen: the model isn't answering for this search, and
+                // asking about another dozen would only keep the panel waiting.
+                if ratings.isEmpty { break }
                 self.results = Self.rank(candidates, ratings, through: range.upperBound)
             }
             self.finishSmart(q, ownWords: ownWords, best: ratings.values.max(), answered: answered || !ratings.isEmpty)
@@ -162,7 +196,7 @@ final class BookSearch {
             note = results.isEmpty ? "The on-device model didn't answer. Press Return to try again."
                                    : "The on-device model didn't answer, so these just match your words. Press Return to try again."
         } else if results.isEmpty {
-            note = nil
+            note = "Nothing in the book comes close to this."
         } else if !ownWords {
             note = "The book doesn't use these words. These passages come closest in meaning."
         } else if let best, best < 3 {

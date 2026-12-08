@@ -178,11 +178,12 @@ final class SearchIndex: Sendable {
             }
             if s > bestScore + 1e-9 { bestScore = s; best = h }
         }
-        // Back to the start of that sentence (or the passage), so playback starts somewhere sensible.
+        // Back to the start of that sentence (or the passage), so playback starts somewhere sensible,
+        // but never so far back that the match itself falls out of the snippet.
         var start = best
-        while start > first && best - start < 40 && !Self.endsSentence(words[start - 1]) { start -= 1 }
+        while start > first && best - start < window / 2 && !Self.endsSentence(words[start - 1]) { start -= 1 }
         if start > first && !Self.endsSentence(words[start - 1]) { start = best }
-        let snippetEnd = min(end, start + window)
+        let snippetEnd = min(end, max(start + window, best + window / 2))
         return SearchMatch(passage: pi, score: score, snippetStart: start, snippetEnd: snippetEnd,
                            hits: hits.filter { $0 >= start && $0 < snippetEnd })
     }
@@ -209,8 +210,14 @@ final class SearchIndex: Sendable {
     /// A short line that doesn't end like a sentence: a chapter or section title.
     static func isHeading(_ p: [String]) -> Bool {
         guard !p.isEmpty, p.count <= 12, let f = p[0].first, f.isUppercase || f.isNumber else { return false }
+        if isChapterNumber(p.joined(separator: " ")) { return true }      // "Chapter 3." ends like a sentence
         guard let last = p.last, !endsSentence(last), last.last != ",", last.last != ":" else { return false }
         return !p[0].hasPrefix("-")
+    }
+
+    /// "Chapter 3", "PART IV.", "Book 2": a line that only numbers the chapter whose title follows.
+    static func isChapterNumber(_ line: String) -> Bool {
+        line.range(of: #"^(chapter|part|book)\s+[0-9ivxlc]+\.?$"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     static let targetWords = 80, longParagraph = 220, pieceWords = 120
@@ -218,8 +225,9 @@ final class SearchIndex: Sendable {
     static func passages(_ paragraphs: [[String]]) -> [SearchPassage] {
         var out: [SearchPassage] = []
         var chapter = "", section = "", afterChapterNumber = false
-        // The passage being gathered; `headingsOnly` while it holds nothing but headings so far.
-        var pending: (start: Int, count: Int, heading: String, headingsOnly: Bool)? = nil
+        // The passage being gathered; `headingsOnly` while it holds nothing but headings so far, and
+        // `opensWithHeading` if it began at one (a chapter's title and epigraph, say).
+        var pending: (start: Int, count: Int, heading: String, headingsOnly: Bool, opensWithHeading: Bool)? = nil
         func emit() {
             if let p = pending, p.count > 0 { out.append(SearchPassage(firstWord: p.start, wordCount: p.count, heading: p.heading)) }
             pending = nil
@@ -234,8 +242,7 @@ final class SearchIndex: Sendable {
             guard !p.isEmpty else { continue }
             if isHeading(p) {
                 let line = p.joined(separator: " ")
-                let chapterNumber = line.range(of: #"^(chapter|part|book)\s+[0-9ivxlc]+\.?$"#,
-                                               options: [.regularExpression, .caseInsensitive]) != nil
+                let chapterNumber = isChapterNumber(line)
                 if chapterNumber || afterChapterNumber
                     || line.range(of: #"^(chapter|part)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
                     || (line == line.uppercased() && line.contains(where: \.isLetter)) {
@@ -247,27 +254,28 @@ final class SearchIndex: Sendable {
                 // A heading opens a passage (and is part of it: it's spoken too). Consecutive headings
                 // ("Chapter 3", then its title) stay together; a few stray words before a heading join
                 // the passage before them rather than standing alone.
-                if var q = pending, q.headingsOnly {
+                // A long run of heading-like lines (a contents page, an index, verse) is cut like text.
+                if var q = pending, q.headingsOnly, q.count + p.count <= targetWords {
                     q.count += p.count; q.heading = headingText(); pending = q
                     continue
                 }
-                if let q = pending, q.count < 25, let last = out.popLast() {
+                if let q = pending, q.count < 25, !q.opensWithHeading, let last = out.popLast() {
                     out.append(SearchPassage(firstWord: last.firstWord, wordCount: last.wordCount + q.count, heading: last.heading))
                     pending = nil
                 }
                 emit()
-                pending = (first, p.count, headingText(), true)
+                pending = (first, p.count, headingText(), true, true)
                 continue
             }
             afterChapterNumber = false
-            if pending == nil { pending = (first, 0, headingText(), false) }
+            if pending == nil { pending = (first, 0, headingText(), false, false) }
             pending!.headingsOnly = false
             if p.count > longParagraph {
                 // A long paragraph goes in sentence-sized pieces; the first joins what's pending.
                 var i = 0
                 while i < p.count {
                     let n = cut(p, from: i)
-                    if pending == nil { pending = (first + i, 0, headingText(), false) }
+                    if pending == nil { pending = (first + i, 0, headingText(), false, false) }
                     pending!.count += n
                     emit()
                     i += n
@@ -357,7 +365,9 @@ final class SearchAnalyzer: @unchecked Sendable {
         lock.lock()
         for f in list {
             let lemma = found[f] ?? f
-            let stop = f.count < 2 || lemma.count < 2 || Self.stopwords.contains(f) || Self.stopwords.contains(lemma)
+            // Only the word as written is checked: "beings" and "wills" lemmatize to "be" and "will"
+            // but are what a philosophy book is about.
+            let stop = f.count < 2 || lemma.count < 2 || Self.stopwords.contains(f)
                 || f.allSatisfy(\.isNumber) && f.count < 3
             lemmas[f] = stop ? "" : lemma
         }
@@ -380,12 +390,12 @@ final class SearchAnalyzer: @unchecked Sendable {
     }
 
     static let stopwords: Set<String> = Set("""
-    a about above after again against all also am an and any are as at be because been before being below between both \
-    but by can cannot could did do does doing done down during each either else ever every few for from further get got \
+    a about above after again against all also am an and any are as at be because been before below between both \
+    but by can cannot could did do does doing done down during each either else ever every few for from further get gets got \
     had has have having he her here hers herself him himself his how however i if in into is it its itself just let \
-    may me might more most much must my myself neither no nor not now of off often on once one only or other others \
+    may me might more most much must my myself neither no nor not now of off often on once only or other others \
     otherwise our ours ourselves out over own per perhaps quite rather really same say says said shall she should since so \
-    some something such than that the their theirs them themselves then there these they thing things this those though \
+    some something such than that the their theirs them themselves then there these they this those though \
     through thus to too under until up upon us very via was we were what whatever when whenever where whether which \
     while who whom whose why will with within without would yet you your yours yourself yourselves \
     s t d ll m re ve dont doesnt didnt isnt arent wasnt werent cant couldnt wouldnt shouldnt wont im ive youre theyre \
