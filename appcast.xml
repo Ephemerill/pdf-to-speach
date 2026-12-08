@@ -6,6 +6,21 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.5</title>
+      <pubDate>Tue, 08 Dec 2026 01:21:53 GMT</pubDate>
+      <sparkle:version>14</sparkle:version>
+      <sparkle:shortVersionString>2.7.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Long books stay smooth</h3>
+<ul>
+<li>Fixed a freeze with very long audiobooks (hours of audio): clicking a word or seeking could lock up the app completely. Narrate now keeps only the next few seconds of audio lined up instead of the whole book.</li>
+<li>Following along, jumping between paragraphs and seeking are now instant in long books, and the highlighted word no longer makes the text re-layout itself.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.5/Narrate.zip" type="application/octet-stream" sparkle:edSignature="ef1wjPuLcF4DNmySgb9vlt21r4flZ7oZmRLDl4Gg+MbV7fQi+E7+NE4dO2LK/CAt09z/2KlAIcoqrSHe0GD2Aw==" length="133827511" />
+    </item>
+    <item>
       <title>Narrate 2.7.4</title>
       <pubDate>Mon, 07 Dec 2026 23:36:33 GMT</pubDate>
       <sparkle:version>13</sparkle:version>
