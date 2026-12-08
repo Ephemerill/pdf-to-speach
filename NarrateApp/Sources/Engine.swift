@@ -115,12 +115,24 @@ final class Engine: @unchecked Sendable {
 
     private func consume(_ data: Data) {
         lock.lock()
+        // Only the new bytes can hold a newline: a finished book's result is one multi-megabyte line
+        // arriving 64 KB at a time, and rescanning the whole buffer per read was quadratic.
+        let searchFrom = buffer.count
         buffer.append(data)
         var lines: [Data] = []
-        while let nl = buffer.firstIndex(of: 0x0A) {
-            lines.append(buffer.subdata(in: buffer.startIndex..<nl))
-            buffer.removeSubrange(buffer.startIndex...nl)
+        var lineStart = 0
+        buffer.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var i = searchFrom
+            while i < bytes.count {
+                if bytes[i] == 0x0A {
+                    lines.append(Data(bytes[lineStart..<i]))
+                    lineStart = i + 1
+                }
+                i += 1
+            }
         }
+        if lineStart > 0 { buffer = buffer.subdata(in: buffer.startIndex.advanced(by: lineStart)..<buffer.endIndex) }
         lock.unlock()
         for line in lines { handle(line) }
     }

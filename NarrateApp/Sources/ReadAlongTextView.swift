@@ -25,6 +25,9 @@ struct ReadAlongTextView: NSViewRepresentable {
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
         layout.addTextContainer(container)
+        // Lay out only what's on screen (and what a seek asks about), not the whole book up front:
+        // contiguous layout of a 500k-character book took seconds every time it was invalidated.
+        layout.allowsNonContiguousLayout = true
         storage.addLayoutManager(layout)
 
         let tv = ReaderTextView(frame: .zero, textContainer: container)
@@ -143,6 +146,11 @@ struct ReadAlongTextView: NSViewRepresentable {
             ], range: NSRange(location: 0, length: (head as NSString).length))
             body.addAttribute(.paragraphStyle, value: tail, range: NSRange(location: body.length - 1, length: 1))
             storage.setAttributedString(body)
+            if let lm = tv.layoutManager {
+                let all = NSRange(location: 0, length: storage.length)
+                lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: all)
+                lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: all)
+            }
             refreshTimings(t)
             scrollView?.contentView.scroll(to: .zero)
             scrollView?.reflectScrolledClipView(scrollView!.contentView)
@@ -189,25 +197,27 @@ struct ReadAlongTextView: NSViewRepresentable {
         }
 
         func highlight(time t: Double) {
-            guard let tv = textView, let storage = tv.textStorage, !ranges.isEmpty else { return }
+            guard let tv = textView, let lm = tv.layoutManager, !ranges.isEmpty else { return }
             let i = index(for: t)
             guard i != current else { return }
             let jumped = current >= 0 && abs(i - current) > 1     // a seek / click, not the narration advancing
-            storage.beginEditing()
-            if current >= 0 { storage.removeAttribute(.backgroundColor, range: ranges[current]) }
+            // Colours are the layout manager's temporary attributes, not the text storage's: they only
+            // affect drawing, so moving the highlight never invalidates layout — editing the storage
+            // did, and a seek across a whole book relaid out every page up to it.
+            if current >= 0 { lm.removeTemporaryAttribute(.backgroundColor, forCharacterRange: ranges[current]) }
             // The spaces between words are recoloured too, which is invisible — and it makes a seek
             // across the whole book one attribute run instead of one edit per word.
             if i > current {
                 let from = ranges[max(0, current)].location
-                storage.addAttribute(.foregroundColor, value: Self.doneColor, range: NSRange(location: from, length: ranges[i].location - from))
+                lm.addTemporaryAttribute(.foregroundColor, value: Self.doneColor, forCharacterRange: NSRange(location: from, length: ranges[i].location - from))
             } else if i < current {
                 let from = ranges[max(0, i)].location
-                storage.addAttribute(.foregroundColor, value: Self.baseColor, range: NSRange(location: from, length: NSMaxRange(ranges[current]) - from))
+                lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: from, length: NSMaxRange(ranges[current]) - from))
             }
             if i >= 0 {
-                storage.addAttributes([.backgroundColor: Self.highlight, .foregroundColor: Self.baseColor], range: ranges[i])
+                lm.removeTemporaryAttribute(.foregroundColor, forCharacterRange: ranges[i])
+                lm.addTemporaryAttribute(.backgroundColor, value: Self.highlight, forCharacterRange: ranges[i])
             }
-            storage.endEditing()
             current = i
             if i >= 0 {
                 if jumped { follow = true; resumeFollow?.cancel(); resumeFollow = nil }

@@ -333,6 +333,11 @@ final class Timeline {
     init(title: String, voiceID: String, paragraphs: [[String]], chunks: [Chunk], speed: Double) {
         self.title = title; self.voiceID = voiceID
         self.paragraphs = paragraphs; self.chunks = chunks
+        words = paragraphs.flatMap { $0 }
+        var first: [Int] = [], n = 0
+        first.reserveCapacity(paragraphs.count)
+        for p in paragraphs { first.append(n); n += p.count }
+        paragraphFirstWord = first
         secondsPerWord = 0.36 / speed
         relayout()
     }
@@ -354,9 +359,9 @@ final class Timeline {
         self.voiceID = voiceID
         self.chunks = chunks
         singleFile = false
-        let known = chunks.filter(\.isReady)
-        let w = known.reduce(0) { $0 + $1.wordCount }
-        if w > 20 { secondsPerWord = known.reduce(0) { $0 + ($1.duration ?? 0) } / Double(w) }
+        readyCount = 0; readyWords = 0; readySeconds = 0
+        for c in chunks where c.isReady { readyCount += 1; readyWords += c.wordCount; readySeconds += c.duration ?? 0 }
+        if readyWords > 20 { secondsPerWord = readySeconds / Double(readyWords) }
         relayout()
     }
 
@@ -373,6 +378,7 @@ final class Timeline {
     /// The word being spoken at `time`, by its position in reading order.
     func wordIndex(at time: Double) -> Int {
         let starts = wordStarts()
+        guard !starts.isEmpty else { return 0 }
         var lo = 0, hi = starts.count - 1, ans = 0
         while lo <= hi {
             let mid = (lo + hi) / 2
@@ -381,18 +387,23 @@ final class Timeline {
         return ans
     }
 
-    /// Every word in reading order, flattened.
-    var words: [String] { paragraphs.flatMap { $0 } }
+    /// Every word in reading order, flattened (built once: a book has hundreds of thousands).
+    let words: [String]
+    /// Index in `words` of each paragraph's first word.
+    let paragraphFirstWord: [Int]
 
-    var readyCount: Int { chunks.filter(\.isReady).count }
+    /// Kept up to date as chunks arrive, so the player bar can read them every frame for free.
+    private(set) var readyCount = 0
+    private var readyWords = 0
+    private var readySeconds = 0.0
     var isComplete: Bool { readyCount == chunks.count }
 
     func receive(index: Int, url: URL, duration: Double, words: [(start: Double, end: Double)]) {
         guard chunks.indices.contains(index) else { return }
+        if !chunks[index].isReady { readyCount += 1; readyWords += chunks[index].wordCount; readySeconds += duration }
+        else { readySeconds += duration - (chunks[index].duration ?? 0) }
         chunks[index].url = url; chunks[index].duration = duration; chunks[index].words = words
-        let known = chunks.filter(\.isReady)
-        let w = known.reduce(0) { $0 + $1.wordCount }
-        if w > 20 { secondsPerWord = known.reduce(0) { $0 + ($1.duration ?? 0) } / Double(w) }
+        if readyWords > 20 { secondsPerWord = readySeconds / Double(readyWords) }
         relayout()
     }
 
@@ -404,6 +415,7 @@ final class Timeline {
             return start
         }
         duration = t
+        cachedStarts = nil
         version += 1
     }
 
@@ -422,6 +434,16 @@ final class Timeline {
     /// Absolute start time of every word, flattened in reading order. Unsynthesized chunks spread
     /// their words evenly across the chunk's estimated duration.
     func wordStarts() -> [Double] {
+        if let c = cachedStarts { return c }
+        let s = computeWordStarts()
+        cachedStarts = s
+        return s
+    }
+    /// `wordStarts()` for the current `version`. It's asked for many times a second (the reader,
+    /// speed reading, paragraph jumps, voice switching); rebuilding it each time is O(words).
+    @ObservationIgnored private var cachedStarts: [Double]?
+
+    private func computeWordStarts() -> [Double] {
         var out: [Double] = []
         out.reserveCapacity(paragraphs.reduce(0) { $0 + $1.count })
         // Chunks are in reading order already (paragraph, wordOffset ascending).

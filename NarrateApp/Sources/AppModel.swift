@@ -883,10 +883,14 @@ final class AppModel {
         // First word of each paragraph, on the (possibly estimated) timeline.
         let flat = tl.wordStarts()
         var starts: [Double] = []
-        var i = 0
-        for p in tl.paragraphs where !p.isEmpty { starts.append(flat[i]); i += p.count }
+        starts.reserveCapacity(tl.paragraphs.count)
+        for (p, first) in zip(tl.paragraphs, tl.paragraphFirstWord) where !p.isEmpty && flat.indices.contains(first) {
+            starts.append(flat[first])
+        }
         guard !starts.isEmpty else { return }
-        var cur = starts.lastIndex { $0 <= t } ?? 0
+        // Binary search: a book has thousands of paragraphs.
+        var lo = 0, hi = starts.count - 1, cur = 0
+        while lo <= hi { let mid = (lo + hi) / 2; if starts[mid] <= t { cur = mid; lo = mid + 1 } else { hi = mid - 1 } }
         // Going back restarts the current paragraph first, like a track button.
         if delta < 0, t - starts[cur] > 2 { cur += 1 }
         let target = max(0, min(starts.count - 1, cur + delta))

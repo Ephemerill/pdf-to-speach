@@ -114,9 +114,8 @@ final class Player {
             return
         }
         // Extend the queue if this is the next contiguous chunk after what's queued.
-        if index == queuedThrough + 1 {
-            var i = index
-            while i < t.chunks.count, t.chunks[i].isReady { append(chunk: i); i += 1 }
+        if index == queuedThrough + 1, t.chunks.indices.contains(index) {
+            topUp()
             if isWaiting { isWaiting = false; if isPlaying { queue.rate = rate } }
         }
     }
@@ -195,6 +194,12 @@ final class Player {
         return item
     }
 
+    /// How many chunks AVQueuePlayer holds at once: the one playing plus a couple ready to follow,
+    /// enough for gapless playback. Never more — every AVPlayerItem brings its own dispatch queues
+    /// and decoder state, and queueing a whole book (thousands of items) exhausted the process's
+    /// dispatch threads and deadlocked the app on the next seek.
+    static let queueWindow = 3
+
     private func append(chunk i: Int) {
         guard let url = timeline?.chunks[i].url else { return }
         let item = makeItem(url)
@@ -203,12 +208,21 @@ final class Player {
         queuedThrough = i
     }
 
-    private func enqueue(from k: Int, seekWithin: Double) {
+    /// Queue the chunks that follow what's queued, as far as they're synthesized, up to the window.
+    private func topUp() {
         guard let t = timeline else { return }
+        var count = queue.items().count
+        while count < Self.queueWindow, queuedThrough + 1 < t.chunks.count, t.chunks[queuedThrough + 1].isReady {
+            append(chunk: queuedThrough + 1)
+            count += 1
+        }
+    }
+
+    private func enqueue(from k: Int, seekWithin: Double) {
+        guard let t = timeline, t.chunks.indices.contains(k) else { return }
         queue.pause()
         queue.removeAllItems(); itemChunk.removeAll(); queuedThrough = k - 1
-        var i = k
-        while i < t.chunks.count, t.chunks[i].isReady { append(chunk: i); i += 1 }
+        topUp()
         currentChunk = k
         within = seekWithin
         if seekWithin > 0, let item = queue.currentItem {
@@ -220,6 +234,7 @@ final class Player {
     private func itemChanged() {
         guard let item = queue.currentItem, let k = itemChunk[ObjectIdentifier(item)] else { return }
         currentChunk = k
+        topUp()             // one chunk finished: queue the next to keep the window full
     }
 
     private func itemEnded(_ item: AVPlayerItem?) {
