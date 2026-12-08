@@ -1,10 +1,13 @@
 """Kokoro-82M text-to-speech engine: model management, chunking, synthesis, encoding."""
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import urllib.request
 from dataclasses import dataclass
@@ -314,32 +317,203 @@ def ffmpeg() -> str | None:
     return None
 
 
+# HE-AAC through Apple's own encoder (AudioToolbox's ExtAudioFile, via ctypes), so compact audio needs
+# nothing installed. Speech at 32 kbps mono is under half the size of the MP3, and the .m4a records
+# the encoder's priming frames, so AVFoundation plays it back sample-accurately against the timings.
+AAC_BITRATE = 32_000
+
+
+def _fourcc(code: str) -> int:
+    return int.from_bytes(code.encode("ascii"), "big")
+
+
+class _ASBD(ctypes.Structure):                      # AudioStreamBasicDescription
+    _fields_ = [("mSampleRate", ctypes.c_double), ("mFormatID", ctypes.c_uint32),
+                ("mFormatFlags", ctypes.c_uint32), ("mBytesPerPacket", ctypes.c_uint32),
+                ("mFramesPerPacket", ctypes.c_uint32), ("mBytesPerFrame", ctypes.c_uint32),
+                ("mChannelsPerFrame", ctypes.c_uint32), ("mBitsPerChannel", ctypes.c_uint32),
+                ("mReserved", ctypes.c_uint32)]
+
+
+class _AudioBuffer(ctypes.Structure):
+    _fields_ = [("mNumberChannels", ctypes.c_uint32), ("mDataByteSize", ctypes.c_uint32),
+                ("mData", ctypes.c_void_p)]
+
+
+class _AudioBufferList(ctypes.Structure):         # with room for exactly one buffer: mono, interleaved
+    _fields_ = [("mNumberBuffers", ctypes.c_uint32), ("mBuffers", _AudioBuffer * 1)]
+
+
+_toolbox = None
+
+
+def _audio_toolbox():
+    """(AudioToolbox, CoreFoundation) with the signatures we call declared; raises OSError off a Mac."""
+    global _toolbox
+    if _toolbox is None:
+        at = ctypes.CDLL("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        vp, u32 = ctypes.c_void_p, ctypes.c_uint32
+        for name, args in (
+                ("ExtAudioFileCreateWithURL", [vp, u32, ctypes.POINTER(_ASBD), vp, u32, ctypes.POINTER(vp)]),
+                ("ExtAudioFileSetProperty", [vp, u32, u32, vp]),
+                ("ExtAudioFileGetProperty", [vp, u32, ctypes.POINTER(u32), vp]),
+                ("ExtAudioFileWrite", [vp, u32, ctypes.POINTER(_AudioBufferList)]),
+                ("ExtAudioFileDispose", [vp]),
+                ("AudioConverterSetProperty", [vp, u32, u32, vp])):
+            fn = getattr(at, name)
+            fn.argtypes, fn.restype = args, ctypes.c_int32          # OSStatus
+        cf.CFURLCreateFromFileSystemRepresentation.argtypes = [vp, ctypes.c_char_p, ctypes.c_long, ctypes.c_bool]
+        cf.CFURLCreateFromFileSystemRepresentation.restype = vp
+        cf.CFRelease.argtypes, cf.CFRelease.restype = [vp], None
+        _toolbox = at, cf
+    return _toolbox
+
+
+def _check(status: int, doing: str) -> None:
+    if status:
+        code = status.to_bytes(4, "big", signed=True)
+        shown = f"'{code.decode()}'" if all(32 <= b < 127 for b in code) else str(status)
+        raise RuntimeError(f"AudioToolbox failed while {doing} (OSStatus {shown})")
+
+
+class AACWriter:
+    """Streams 16-bit mono PCM into an HE-AAC .m4a. write() as often as you like; close() finishes
+    the file (and raises if that fails); abort() just lets go. Encoder memory doesn't grow with length."""
+
+    def __init__(self, path: str, sr: int = SAMPLE_RATE, bitrate: int = AAC_BITRATE) -> None:
+        self._at, cf = _audio_toolbox()
+        self._ref = None
+        raw = os.fsencode(path)
+        url = cf.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), False)
+        if not url:
+            raise RuntimeError(f"AudioToolbox can't address {path!r}")
+        ref = ctypes.c_void_p()
+        try:
+            file_fmt = _ASBD(mSampleRate=sr, mFormatID=_fourcc("aach"), mChannelsPerFrame=1)
+            _check(self._at.ExtAudioFileCreateWithURL(url, _fourcc("m4af"), ctypes.byref(file_fmt), None,
+                                                      1, ctypes.byref(ref)),   # 1: kAudioFileFlags_EraseFile
+                   "creating the file")
+        finally:
+            cf.CFRelease(url)
+        self._ref = ref.value
+        try:
+            # 16-bit signed, packed, native (little) endian: what the chunk WAVs already hold.
+            client = _ASBD(mSampleRate=sr, mFormatID=_fourcc("lpcm"), mFormatFlags=(1 << 2) | (1 << 3),
+                           mBytesPerPacket=2, mFramesPerPacket=1, mBytesPerFrame=2, mChannelsPerFrame=1,
+                           mBitsPerChannel=16)
+            self._set(_fourcc("cfmt"), client, "setting the input format")
+            conv = ctypes.c_void_p()                    # owned by the ExtAudioFile; not ours to dispose
+            size = ctypes.c_uint32(ctypes.sizeof(conv))
+            _check(self._at.ExtAudioFileGetProperty(self._ref, _fourcc("acnv"), ctypes.byref(size),
+                                                    ctypes.byref(conv)), "finding the encoder")
+            if not conv.value:
+                raise RuntimeError("AudioToolbox has no encoder for HE-AAC")
+            rate = ctypes.c_uint32(bitrate)
+            _check(self._at.AudioConverterSetProperty(conv, _fourcc("brat"), ctypes.sizeof(rate),
+                                                      ctypes.byref(rate)), "setting the bit rate")
+            # A changed converter has to be pushed back into the file's format; NULL is enough.
+            self._set(_fourcc("accf"), ctypes.c_void_p(), "applying the bit rate")
+        except BaseException:
+            self.abort()
+            raise
+
+    def _set(self, prop: int, value, doing: str) -> None:
+        _check(self._at.ExtAudioFileSetProperty(self._ref, prop, ctypes.sizeof(value), ctypes.byref(value)), doing)
+
+    def write(self, audio: np.ndarray) -> None:
+        a = np.ascontiguousarray(audio, dtype=np.int16)
+        if a.ndim != 1:
+            raise ValueError("AACWriter takes mono audio")
+        block = 1 << 20                                 # frames per call: keeps byte counts well inside UInt32
+        for i in range(0, len(a), block):
+            part = a[i:i + block]                       # a view; `a` keeps the memory alive for the call
+            abl = _AudioBufferList(1, (_AudioBuffer * 1)(_AudioBuffer(1, part.nbytes, part.ctypes.data)))
+            _check(self._at.ExtAudioFileWrite(self._ref, len(part), ctypes.byref(abl)), "encoding")
+
+    def close(self) -> None:
+        """Flush the encoder and finish the file; disposing is what writes the m4a's index."""
+        ref, self._ref = self._ref, None
+        if ref:
+            _check(self._at.ExtAudioFileDispose(ref), "finishing the file")
+
+    def abort(self) -> None:
+        ref, self._ref = self._ref, None
+        if ref:
+            self._at.ExtAudioFileDispose(ref)          # the file is being thrown away; its status doesn't matter
+
+
+_aac_ok: bool | None = None
+_aac_lock = threading.Lock()
+
+
+def aac_available() -> bool:
+    """Whether this Mac's HE-AAC encoder works: tried once, on a few milliseconds of silence."""
+    global _aac_ok
+    with _aac_lock:
+        if _aac_ok is None:
+            d = tempfile.mkdtemp(prefix="narrate-aac-")
+            try:
+                w = AACWriter(os.path.join(d, "probe.m4a"))
+                try:
+                    w.write(np.zeros(4096, np.int16))
+                    w.close()
+                finally:
+                    w.abort()
+                _aac_ok = True
+            except Exception as e:  # noqa: BLE001 — any failure means "not on this Mac"
+                print(f"HE-AAC encoder unavailable: {e}", file=sys.stderr)
+                _aac_ok = False
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+        return _aac_ok
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def encode_chunks(paths: list[str], path: str, fmt: str, sr: int = SAMPLE_RATE,
                   should_stop: Callable[[], bool] = lambda: False,
                   progress: Callable[[int], None] | None = None) -> tuple[str, int]:
     """Concatenate the chunk WAVs in `paths`, in order, into one file at `path` (extension chosen by
-    fmt). Chunks are streamed from disk one at a time, so an eight-hour book costs one chunk of
-    memory. The file is written under a hidden temporary name and only renamed into place once it's
-    complete; on cancel (`should_stop`, checked between chunks → InterruptedError) or any failure,
-    ffmpeg is killed and the partial file removed. Returns (final path, total frames)."""
+    fmt: m4a is HE-AAC from AudioToolbox, or MP3 if that encoder won't open). Chunks are streamed
+    from disk one at a time, so an eight-hour book costs one chunk of memory. The file is written
+    under a hidden temporary name and only renamed into place once it's complete; on cancel
+    (`should_stop`, checked between chunks → InterruptedError) or any failure, the encoder is
+    stopped and the partial file removed. Returns (final path, total frames)."""
     # out_base normally has no extension, and a stem like "Smith et al. 2019 – Fenrir" must keep
     # everything after its dots, so only strip a real audio extension.
     base, dot_ext = os.path.splitext(path)
     if dot_ext.lower() not in (".mp3", ".m4a", ".wav"):
         base = path
-    ff = ffmpeg()
-    ext = ".wav" if fmt == "wav" else ".m4a" if fmt == "m4a" and ff else ".mp3"
+    folder, stem = os.path.split(base)
+    partial = lambda ext: os.path.join(folder, "." + stem + ".partial" + ext)  # noqa: E731
+    aac = None
+    if fmt == "m4a":
+        # A folder we can't write to is an error in its own right, not a reason to switch codecs.
+        open(partial(".m4a"), "wb").close()
+        try:
+            aac = AACWriter(partial(".m4a"), sr)
+        except Exception as e:  # noqa: BLE001 — MP3 still gets the book written
+            print(f"HE-AAC encoder unavailable, writing MP3 instead: {e}", file=sys.stderr)
+            _remove(partial(".m4a"))
+    ff = None if aac else ffmpeg()
+    ext = ".wav" if fmt == "wav" else ".m4a" if aac else ".mp3"
     out = base + ext
-    tmp = os.path.join(os.path.dirname(out), "." + os.path.basename(base) + ".partial" + ext)
+    tmp = partial(ext)
     proc = snd = None
     frames = 0
     try:
-        if ext != ".wav" and ff:
-            codec = (["-c:a", "aac", "-b:a", "112k", "-movflags", "+faststart"] if ext == ".m4a"
-                     else ["-c:a", "libmp3lame", "-q:a", "2"])
+        if aac:
+            write = aac.write
+        elif ext == ".mp3" and ff:
             # ffmpeg's own errors go to our stderr (the app's log); a pipe nobody reads could fill and stall it.
             proc = subprocess.Popen([ff, "-y", "-loglevel", "error", "-f", "s16le", "-ar", str(sr), "-ac", "1",
-                                     "-i", "pipe:0", *codec, tmp], stdin=subprocess.PIPE)
+                                     "-i", "pipe:0", "-c:a", "libmp3lame", "-q:a", "2", tmp], stdin=subprocess.PIPE)
             write = lambda a: proc.stdin.write(a.tobytes())  # noqa: E731
         else:
             snd = (sf.SoundFile(tmp, "w", sr, 1, "PCM_16", format="WAV") if ext == ".wav" else
@@ -357,7 +531,9 @@ def encode_chunks(paths: list[str], path: str, fmt: str, sr: int = SAMPLE_RATE,
             frames += len(audio)
             if progress:
                 progress(i + 1)
-        if proc:
+        if aac:
+            aac.close()
+        elif proc:
             proc.stdin.close()
             if proc.wait():
                 raise RuntimeError(f"ffmpeg failed while encoding (exit {proc.returncode})")
@@ -365,6 +541,8 @@ def encode_chunks(paths: list[str], path: str, fmt: str, sr: int = SAMPLE_RATE,
             snd.close()
         os.replace(tmp, out)
     except BaseException as e:
+        if aac:
+            aac.abort()
         if proc:
             proc.kill(); proc.wait()
             try:
@@ -373,11 +551,8 @@ def encode_chunks(paths: list[str], path: str, fmt: str, sr: int = SAMPLE_RATE,
                 pass
         if snd:
             snd.close()
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        if isinstance(e, BrokenPipeError):         # ffmpeg died mid-stream; it said why on stderr
+        _remove(tmp)
+        if isinstance(e, BrokenPipeError) and proc:  # ffmpeg died mid-stream; it said why on stderr
             raise RuntimeError(f"ffmpeg failed while encoding (exit {proc.returncode})") from e
         raise
     return out, frames

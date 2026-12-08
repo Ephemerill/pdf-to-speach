@@ -36,8 +36,13 @@ struct HomeView: View {
             if !model.status.isReady {
                 ToolbarItem(placement: .primaryAction) { StatusPill(status: model.status) }
             }
+            ToolbarItem(placement: .primaryAction) {
+                Button { model.showLibrary = true } label: { Label("Library", systemImage: "books.vertical") }
+                    .help("Audiobooks you've made (⇧⌘L)")
+            }
         }
-        .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, 20) }
+        // While the Library is up, its own copy of the toast shows instead.
+        .overlay(alignment: .bottom) { ToastView(toast: model.showLibrary ? nil : model.toast).padding(.bottom, 20) }
         .sheet(isPresented: .constant(isSetupSheetShown)) { SetupSheet() }
         .animation(.snappy, value: model.document == nil)
     }
@@ -81,8 +86,15 @@ private struct SourceSlot: View {
                 .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
             VStack(spacing: 4) {
                 Text("Drop a PDF or a link here").font(.title3.weight(.semibold))
-                Text("or an audiobook Narrate made, to pick up where you left off")
-                    .font(.callout).foregroundStyle(.secondary)
+                if model.library.items.isEmpty {
+                    Text("or an audiobook Narrate made, to pick up where you left off")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    // "Library" is a link that opens it.
+                    Text("or pick up where you left off in the [Library](narrate://library)")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .environment(\.openURL, OpenURLAction { _ in model.showLibrary = true; return .handled })
+                }
             }
             HStack(spacing: 8) {
                 Button { model.chooseFile() } label: { Label("Open PDF…", systemImage: "folder") }

@@ -59,7 +59,8 @@ struct ReaderView: View {
                 .disabled(!done && pdf == nil)
             }
         }
-        .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, PlayerBar.height + 28) }
+        // While the Library is up, its own copy of the toast shows instead.
+        .overlay(alignment: .bottom) { ToastView(toast: model.showLibrary ? nil : model.toast).padding(.bottom, PlayerBar.height + 28) }
     }
 
     /// The length of the recording itself, whatever the speed (the player bar shows listening time).

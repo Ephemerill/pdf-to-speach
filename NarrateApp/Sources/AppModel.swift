@@ -40,7 +40,11 @@ final class AppModel {
     // Engine / setup
     var status: Status = .starting
     var ffmpegAvailable = false
-    var formats: [String] { ffmpegAvailable ? ["mp3", "m4a", "wav"] : ["mp3", "wav"] }
+    /// The engine can write HE-AAC (Apple's encoder, on every Mac): M4A then, at under half an MP3's size.
+    var aacAvailable = false
+    /// M4A is only offered when it really comes out as M4A: without Apple's encoder the engine
+    /// writes MP3 for it.
+    var formats: [String] { aacAvailable ? ["m4a", "mp3", "wav"] : ["mp3", "wav"] }
 
     // Input
     var source: Source = .pdf
@@ -73,7 +77,8 @@ final class AppModel {
     var speed = UserDefaults.standard.object(forKey: "speed") as? Double ?? 1.0 {
         didSet { UserDefaults.standard.set(speed, forKey: "speed") }
     }
-    var format = UserDefaults.standard.string(forKey: "format") ?? "mp3" {
+    /// Until one is picked in Settings: M4A, the smallest (MP3 if this Mac can't write it).
+    var format = UserDefaults.standard.string(forKey: "format") ?? "m4a" {
         didSet { UserDefaults.standard.set(format, forKey: "format") }
     }
     /// PDFs: leave out page numbers, running heads and footnotes (and the note marks in the text).
@@ -93,6 +98,20 @@ final class AppModel {
     var narration: Narration?        // the finished, encoded file (nil until generation completes)
     var showReader = false
     private var chunkDir: URL?
+
+    // Library
+    /// Every audiobook made, and the policy keeping the audio folder small.
+    let library = Library(folder: AppModel.audiobooksDir, index: AppModel.supportDir.appendingPathComponent("library.json"))
+    /// Presents the Library sheet (hosted at the window root, so it opens over home and the reader alike).
+    var showLibrary = false
+    /// Opening another book now would abandon the one being generated.
+    var canOpenLibraryItems: Bool { !isGenerating && !isPreparingRemake }
+    /// A re-make is reading its sidecar (a moment), before it shows as generating.
+    private(set) var isPreparingRemake = false
+    /// A sidecar being read to reopen it: its audio is protected from the policy meanwhile.
+    private var opening: String?
+    /// When the open book last counted as played (touching the library on every tick would be wasteful).
+    private var lastPlayTouch = Date.distantPast
 
     // Feedback
     var toast: (text: String, isError: Bool)?
@@ -129,7 +148,7 @@ final class AppModel {
     }()
     static let modelDir = supportDir.appendingPathComponent("models")
     /// Where finished audiobooks are written. Nothing is saved into the user's own folders unless
-    /// they export it; audiobooks not opened for 30 days are cleared at launch.
+    /// they export it; the library's policy removes audio that isn't being listened to (the text stays).
     static let audiobooksDir: URL = {
         let dir = supportDir.appendingPathComponent("Audiobooks")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -152,7 +171,7 @@ final class AppModel {
         guard !started else { return }
         started = true
         Self.removeHighQualityLeftovers()
-        Self.pruneOldAudiobooks()
+        library.load()
         Self.removeStaleChunkFolders()
         browser.onDownloadedPDF = { [weak self] file in
             self?.showToast("Saved the PDF to Downloads.", isError: false)
@@ -178,6 +197,7 @@ final class AppModel {
             let hello = try await engine.call("hello")
             log.info("bootstrap: hello ok, ffmpeg=\(hello["ffmpeg"] as? Bool ?? false)")
             ffmpegAvailable = hello["ffmpeg"] as? Bool ?? false
+            aacAvailable = hello["aac"] as? Bool ?? false
             if !formats.contains(format) { format = "mp3" }
             if let key = hello["sample_key"] as? String { sampleKey = key }
             engineUp = true
@@ -247,6 +267,7 @@ final class AppModel {
 
     func open(_ urls: [URL]) {
         log.info("open: \(urls.map(\.lastPathComponent).joined(separator: ", "), privacy: .public) status=\(String(describing: self.status), privacy: .public)")
+        showLibrary = false                     // what was opened comes to the front (a text-only sidecar reopens it)
         // Files opened from Finder before the engine is up (e.g. double-clicking a PDF at launch): wait for it.
         if !engineUp, urls.contains(where: { $0.pathExtension.lowercased() == "pdf" }) {
             pendingOpen = urls
@@ -440,18 +461,123 @@ final class AppModel {
         openWindow("pages")
     }
 
-    func reopen(sidecar: URL) {
-        do {
-            let n = try Narration.load(sidecar: sidecar)
-            // Opening it counts as using it: the 30-day clean-up of the audiobook folder goes by this.
-            for p in [n.path, n.sidecarURL.path] { try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: p) }
-            narration = n
-            script = nil
-            try openReader(Timeline(narration: n))
-            showToast("Reopened an audiobook Narrate made earlier. Drop a PDF to make a new one.", isError: false)
-        } catch {
-            showToast("Couldn't reopen narration: \(error.localizedDescription)", isError: true)
+    /// Open a finished audiobook in the reader. The sidecar is read off the main thread (a long book's
+    /// is megabytes), and its audio is protected from the library's policy from this moment on.
+    func reopen(sidecar: URL, announce: Bool = true) {
+        guard opening == nil else { return }
+        let id = sidecar.lastPathComponent
+        let inLibrary = sidecar.deletingLastPathComponent().standardizedFileURL.path == library.folder.path
+        opening = id
+        syncProtected()
+        Task {
+            defer { opening = nil; syncProtected() }
+            do {
+                let n = try await Task.detached(priority: .userInitiated) { try Narration.load(sidecar: sidecar) }.value
+                // Something else started meanwhile (a generation, another book): leave it be.
+                guard !isGenerating, !showReader else { return }
+                narration = n
+                script = nil
+                try openReader(Timeline(narration: n))
+                if inLibrary {
+                    // Opening it counts as playing it, for the policy.
+                    if library.item(id) != nil { library.touch(id) } else { library.record(sidecar: sidecar, narration: n) }
+                }
+                if announce { showToast("Reopened an audiobook Narrate made earlier. Drop a PDF to make a new one.", isError: false) }
+            } catch let error as CocoaError where error.code == .fileNoSuchFile && inLibrary {
+                // The sidecar is there but its audio isn't: the policy removed it. The Library can make it again.
+                let title = library.item(id)?.title ?? Library.stem(of: id, voice: "")
+                showLibrary = true
+                library.load()
+                showToast("The audio for “\(title)” was removed to save space. Its text is kept, so it can be made again from the Library.", isError: false)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                showToast("Couldn't find the audio for that read-along file. Keep the two files together in one folder.", isError: true)
+            } catch {
+                showToast("Couldn't reopen narration: \(error.localizedDescription)", isError: true)
+            }
         }
+    }
+
+    // MARK: - Library
+
+    /// A book from the Library: back into the reader if its audio is still here, otherwise its audio
+    /// is made again.
+    func openLibraryItem(_ item: LibraryItem) {
+        guard canOpenLibraryItems else {
+            showToast("An audiobook is still being generated. Cancel it first (⌘N) to open another.", isError: true); return
+        }
+        if showReader, let n = narration ?? lastNarration, n.sidecarURL.lastPathComponent == item.id {
+            showLibrary = false                     // already open
+            library.touch(item.id)
+            return
+        }
+        guard item.hasAudio else { remakeAudio(item); return }
+        showLibrary = false
+        if showReader { closeReader() }
+        reopen(sidecar: library.sidecarURL(item), announce: false)
+    }
+
+    /// Make a book's audio again from its sidecar: the same words, voice and reading speed, into the
+    /// same file name, so the library entry is updated in place. It runs like any generation — the
+    /// reader opens and plays while the rest is made. The voice chosen for new books doesn't change.
+    func remakeAudio(_ item: LibraryItem) {
+        guard canOpenLibraryItems else {
+            showToast("An audiobook is still being generated. Cancel it first (⌘N) to open another.", isError: true); return
+        }
+        guard status.isReady else {
+            showToast(status == .downloading ? "The voices are still downloading — \(Int(kokoro.fraction * 100))% so far." : "The voices are still loading.", isError: true)
+            return
+        }
+        showLibrary = false
+        if showReader { closeReader() }
+        isPreparingRemake = true
+        let url = library.sidecarURL(item)
+        Task {
+            defer { isPreparingRemake = false }
+            do {
+                let n = try await Task.detached(priority: .userInitiated) { try Narration.decode(sidecar: url) }.value
+                // The engine split these words on whitespace, so joined by single spaces they split back
+                // into exactly the same words (and the same chunks).
+                let paragraphs = n.paragraphs.map { $0.map(\.text).joined(separator: " ") }.filter { !$0.isEmpty }
+                guard !paragraphs.isEmpty else { showToast("There's no text in “\(item.title)” to read.", isError: true); return }
+                guard !isGenerating, !showReader, status.isReady else { return }
+                let voice = Voice.named(item.voiceID ?? Self.voiceID(of: n) ?? voiceID)
+                var info = n.info ?? Narration.Info()
+                info.pages = info.pages ?? item.pages
+                info.source = info.source ?? item.source
+                info.created = info.created ?? Library.iso(item.created)
+                script = Script(title: n.title, paragraphs: paragraphs, folder: Self.audiobooksDir.path,
+                                stem: Library.stem(of: item.id, voice: item.voice), speed: item.speed, info: info)
+                cleanupChunks()
+                chunkDir = Self.newChunkRoot()
+                progress = GenerationProgress(label: "Warming up…")
+                log.info("remakeAudio: \(item.id, privacy: .public)")
+                startJob(voiceID: voice.id, startWord: 0, switching: false)
+            } catch {
+                showToast("Couldn't read “\(item.title)”: \(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    /// The books the policy must leave alone: what's open in the reader (and the voice it was switched
+    /// from), what's being made, and what's being opened. Call after any of those change.
+    private func syncProtected() {
+        var ids = Set<String>()
+        for n in [narration, lastNarration].compactMap({ $0 }) { ids.insert(n.sidecarURL.lastPathComponent) }
+        if let j = job { ids.insert(j.output) }
+        for a in abandoned.values { ids.insert(a.output) }
+        if let opening { ids.insert(opening) }
+        guard ids != library.protected else { return }
+        let freed = !library.protected.isSubset(of: ids)
+        library.protected = ids
+        // A book that was open may have been due for removal meanwhile.
+        if freed { library.enforce() }
+    }
+
+    /// Playback of a finished book counts as playing it, for the policy (at most every few minutes).
+    private func notePlayback() {
+        guard player.isPlaying, let n = narration, Date().timeIntervalSince(lastPlayTouch) > 300 else { return }
+        lastPlayTouch = Date()
+        library.touch(n.sidecarURL.lastPathComponent)
     }
 
     // MARK: - Links
@@ -647,12 +773,19 @@ final class AppModel {
         let speed: Double
         /// The PDF pages this came from, so they can be saved as a PDF of their own.
         var pdf: PDFExtract? = nil
+        /// Pages, source and when it was first made: goes into the sidecar, for the library.
+        var info: Narration.Info? = nil
     }
     /// One engine `narrate` request: a voice reading the script.
     private struct Job {
         let id = UUID()
         let engineID: Int
         let voiceID: String
+        /// The sidecar it writes, by name: the library entry it makes (and protects meanwhile).
+        let output: String
+        let startedAt = Date()
+        /// Every chunk is synthesized from scratch, so its speed says how long a re-make takes.
+        let fresh: Bool
     }
     /// A voice switch in progress. The new voice's chunks collect here while the old voice keeps
     /// talking; once the chunk the listener is in exists, the swap is armed for the next natural
@@ -678,16 +811,23 @@ final class AppModel {
         guard canGenerate, let doc = document else { return }
         if doc.isPDF, doc.selection.isEmpty { showToast("Choose at least one page or chapter first.", isError: true); return }
         let folder = Self.audiobooksDir.path
-        var stem = (doc.isPDF ? (doc.name as NSString).deletingPathExtension : doc.name)
-            .replacing(regex: #"[\\/:*?"<>|]+"#, with: " ").trimmingCharacters(in: .whitespaces)
-        stem = String(stem.prefix(80))
+        let title = doc.isPDF ? (doc.name as NSString).deletingPathExtension : doc.name
+        var stem = title.replacing(regex: #"[\\/:*?"<>|]+"#, with: " ").trimmingCharacters(in: .whitespaces)
+        // A leading dot ("...and then", ".NET 9") would make the files hidden, out of sight in Finder.
+        stem = String(String(stem.drop { $0 == "." || $0.isWhitespace }).prefix(80))
         if stem.isEmpty { stem = "Narration" }
+        // Some pages of a PDF are a book of their own ("Book (pp. 12–14) – Heart"); the same pages in
+        // the same voice again replace it.
+        let pages = doc.isPDF && !doc.isEverythingSelected ? SourceDocument.pagesLabel(doc.selection) : nil
+        if let pages { stem += " (\(pages))" }
+        let link = source == .link ? (browser.webView.url?.absoluteString ?? linkText) : nil
+        let info = Narration.Info(pages: pages, source: doc.path ?? link, created: Library.iso(Date()))
         // Same whitespace normalisation as the engine, so word counts line up chunk for chunk.
         let paragraphs = doc.paragraphs
             .map { $0.replacing(regex: #"\s+"#, with: " ").trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        script = Script(title: doc.isPDF ? (doc.name as NSString).deletingPathExtension : doc.name,
-                        paragraphs: paragraphs, folder: folder, stem: stem, speed: speed, pdf: PDFExtract(doc))
+        script = Script(title: title, paragraphs: paragraphs, folder: folder, stem: stem, speed: speed,
+                        pdf: PDFExtract(doc), info: info)
         cleanupChunks()
         chunkDir = Self.newChunkRoot()
         progress = GenerationProgress(label: "Warming up…")
@@ -697,29 +837,39 @@ final class AppModel {
     private func startJob(voiceID: String, startWord: Int, switching: Bool) {
         guard let s = script, let root = chunkDir else { return }
         let rid = engine.reserveID()
-        let j = Job(engineID: rid, voiceID: voiceID)
-        job = j
-        isGenerating = true
         let voice = Voice.named(voiceID)
         let label = voice.name
         let outBase = (s.folder as NSString).appendingPathComponent("\(s.stem) – \(label)")
         let dir = Self.voiceDir(root, voiceID: voice.id, speed: s.speed)
-        let t0 = Date()
+        let j = Job(engineID: rid, voiceID: voiceID, output: (outBase as NSString).lastPathComponent + ".narrate.json",
+                    fresh: !FileManager.default.fileExists(atPath: dir.path))
+        job = j
+        isGenerating = true
+        syncProtected()
+        let t0 = j.startedAt
+        var request: Engine.JSON = [
+            "paragraphs": s.paragraphs, "voice": voice.id, "speed": s.speed, "fmt": format,
+            "out_base": outBase, "chunk_dir": dir.path, "start_word": startWord,
+            "title": s.title, "voice_name": label,
+        ]
+        if let info = s.info {
+            request["info"] = ["pages": info.pages ?? NSNull(), "source": info.source ?? NSNull(),
+                               "created": info.created ?? NSNull()] as [String: Any]
+        }
         Task {
             let outcome: Result<Narration, Error>
             do {
-                let r = try await engine.call("narrate", [
-                    "paragraphs": s.paragraphs, "voice": voice.id, "speed": s.speed, "fmt": format,
-                    "out_base": outBase, "chunk_dir": dir.path, "start_word": startWord,
-                    "title": s.title, "voice_name": label,
-                ], id: rid) { p in
+                let r = try await engine.call("narrate", request, id: rid) { p in
                     Task { @MainActor in self.handleGenerationEvent(p, job: j, switching: switching, startedAt: t0) }
                 }
-                let n: Narration
+                var n: Narration
                 if let sidecar = r["sidecar"] as? String {
                     // The engine wrote the read-along file itself; reading a book's worth back is O(words).
                     let url = URL(fileURLWithPath: sidecar)
                     n = try await Task.detached(priority: .userInitiated) { try Narration.load(sidecar: url) }.value
+                    // An engine from before the library leaves these out.
+                    if n.speed == nil { n.speed = s.speed }
+                    if n.info == nil { n.info = s.info }
                 } else {
                     n = Self.legacyNarration(r, title: s.title, voice: voice, outBase: outBase)
                     Task.detached(priority: .utility) {
@@ -748,11 +898,17 @@ final class AppModel {
     }
 
     private func finish(_ j: Job, root: URL, switching: Bool, _ outcome: Result<Narration, Error>) {
-        if abandoned.removeValue(forKey: j.id) != nil {
+        // Whatever finished is remembered, even a job nobody is waiting for any more. It's the newest
+        // book now, so the policy doesn't take it straight back.
+        if case .success(let n) = outcome {
+            library.record(sidecar: n.sidecarURL, narration: n)
+        }
+        if let abandonedJob = abandoned.removeValue(forKey: j.id) {
             // The reader was closed (or Cancel pressed) while this ran: open nothing, play nothing. A book
             // that finished anyway stays in the audiobook folder with its sidecar; its chunks can go now
             // that the engine is done with them.
-            Self.discard(root)
+            if let root = abandonedJob.root { Self.discard(root) }
+            syncProtected()
             if case .success(let n) = outcome { log.info("abandoned job finished anyway; kept \(n.name, privacy: .public)") }
             return
         }
@@ -760,14 +916,17 @@ final class AppModel {
         switch outcome {
         case .success(let n):
             if voiceSwitch?.job == j.id { performSwitch(at: voiceSwitch?.armedWord ?? currentWord()) }
+            narration = n
             job = nil
             isGenerating = false
-            narration = n
+            syncProtected()
+            measureSpeed(j, audio: n.duration)
             if !showReader { try? openReader(Timeline(narration: n)); cleanupChunks() }
             showToast("Finished. Use Export to keep a copy, or AirDrop it to your phone.", isError: false)
         case .failure(let error):
             job = nil
             isGenerating = false
+            syncProtected()
             if voiceSwitch?.job == j.id { voiceSwitch = nil }
             if !showReader { cleanupChunks() }
             if let e = error as? Engine.Failure, e.cancelled {
@@ -837,18 +996,25 @@ final class AppModel {
             cancel(j); job = nil; voiceSwitch = nil; isGenerating = false
             if t.isComplete, let n = lastNarration, Self.voiceID(of: n) == id {
                 narration = n                       // this voice's finished file is still there: nothing to redo
+                syncProtected()
             } else if !t.singleFile {
                 // Carry on with this voice. Its chunks are cached on disk, so only the missing ones are
                 // synthesized (none missing: the file is just encoded again).
                 startJob(voiceID: id, startWord: currentWord(), switching: false)
+            } else {
+                syncProtected()
             }
             return
         }
         if script == nil, let n = narration ?? lastNarration {
-            // A reopened audiobook: narrate its own text again, into the app's audiobook folder.
-            let stem = (n.name as NSString).deletingPathExtension.components(separatedBy: " – ").first ?? n.title
+            // A reopened audiobook: narrate its own text again, into the app's audiobook folder, at the
+            // speed it was made at so both voices are the same book.
+            let id = n.sidecarURL.lastPathComponent
+            let item = library.item(id)
+            let info = n.info ?? item.map { Narration.Info(pages: $0.pages, source: $0.source, created: Library.iso($0.created)) }
             script = Script(title: n.title, paragraphs: t.paragraphs.map { $0.joined(separator: " ") },
-                            folder: Self.audiobooksDir.path, stem: stem, speed: speed)
+                            folder: Self.audiobooksDir.path, stem: Library.stem(of: id, voice: n.voice),
+                            speed: n.speed ?? item?.speed ?? speed, info: info)
         }
         guard script != nil else { return }
         if chunkDir == nil { chunkDir = Self.newChunkRoot() }
@@ -986,14 +1152,26 @@ final class AppModel {
     /// session's chunks stay until the job has really ended (`finish`).
     private func abandon(_ j: Job) {
         cancel(j)
-        if let root = chunkDir { abandoned[j.id] = root }
+        // Its output stays protected until it has really ended: the engine may still be writing it.
+        abandoned[j.id] = (root: chunkDir, output: j.output)
         job = nil
         isGenerating = false
         voiceSwitch = nil
         chunkDir = nil
+        syncProtected()
     }
-    /// Abandoned jobs still winding down in the engine, and their sessions' chunk folders.
-    private var abandoned: [UUID: URL] = [:]
+    /// Abandoned jobs still winding down in the engine: their sessions' chunk folders, and the
+    /// sidecar each will write.
+    private var abandoned: [UUID: (root: URL?, output: String)] = [:]
+
+    /// How fast a generation went, for the Library's re-make estimates. Only a fresh one counts
+    /// (chunks reused from disk would make it look far faster), and only a book long enough that
+    /// warming up doesn't dominate.
+    private func measureSpeed(_ j: Job, audio seconds: Double) {
+        let wall = Date().timeIntervalSince(j.startedAt)
+        guard j.fresh, seconds >= 60, wall >= 5 else { return }
+        library.synthRate = seconds / wall
+    }
 
     func cleanupChunks() {
         if let d = chunkDir { Self.discard(d) }
@@ -1012,7 +1190,8 @@ final class AppModel {
     func willTerminate() {
         engine.stop()
         cleanupChunks()
-        for root in abandoned.values { Self.discard(root) }
+        for a in abandoned.values { if let root = a.root { Self.discard(root) } }
+        library.flush()
     }
 
     /// The listener skipped somewhere that isn't synthesized yet: make the engine go there next.
@@ -1031,10 +1210,11 @@ final class AppModel {
 
     private func openReader(_ t: Timeline) throws {
         player.onNeedChunk = { [weak self] k in self?.prioritize(chunk: k) }
-        player.onTick = { [weak self] in self?.switchTick() }
+        player.onTick = { [weak self] in self?.switchTick(); self?.notePlayback() }
         player.load(t)
         timeline = t
         showReader = true
+        lastPlayTouch = Date()                  // opening it counted already
         player.play()
     }
 
@@ -1068,6 +1248,7 @@ final class AppModel {
         narration = nil
         lastNarration = nil
         script = nil
+        syncProtected()
     }
 
 
@@ -1149,21 +1330,6 @@ final class AppModel {
                 showToast("Couldn't save “\(dest.lastPathComponent)”: \(error.localizedDescription)", isError: true)
             }
         }
-    }
-
-    /// Audiobooks live in the app's folder only until they've gone unopened for 30 days.
-    private static func pruneOldAudiobooks() {
-        let fm = FileManager.default
-        let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
-        let keys: [URLResourceKey] = [.contentAccessDateKey, .contentModificationDateKey]
-        guard let files = try? fm.contentsOfDirectory(at: audiobooksDir, includingPropertiesForKeys: keys) else { return }
-        var removed = 0
-        for f in files {
-            let v = try? f.resourceValues(forKeys: Set(keys))
-            let last = max(v?.contentAccessDate ?? .distantPast, v?.contentModificationDate ?? .distantPast)
-            if last < cutoff, (try? fm.removeItem(at: f)) != nil { removed += 1 }
-        }
-        if removed > 0 { log.info("pruned \(removed) old audiobook files") }
     }
 
     // MARK: - Saving the chosen pages as a PDF
