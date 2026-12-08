@@ -8,9 +8,12 @@ struct ReaderVoiceButton: View {
 
     var body: some View {
         let voice = Voice.named(timeline.voiceID)
+        let player = model.player
         Button { show.toggle() } label: {
             HStack(spacing: 8) {
-                VoiceOrb(voice: voice, size: 26, active: model.switchingTo != nil, level: 0)
+                // Moves only while the voice is speaking (or a switch is under way), at 30fps.
+                VoiceOrb(voice: voice, size: 26, active: model.switchingTo != nil, level: 0,
+                         animating: (player.isPlaying && !player.isWaiting) || model.switchingTo != nil, frameRate: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(timeline.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let to = model.switchingTo {
