@@ -6,6 +6,29 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.6</title>
+      <pubDate>Tue, 08 Dec 2026 04:20:19 GMT</pubDate>
+      <sparkle:version>15</sparkle:version>
+      <sparkle:shortVersionString>2.7.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>A Library, and audiobooks that take less room</h3>
+<ul>
+<li><b>Library</b> (toolbar button, or File ▸ Library… ⇧⌘L): every audiobook you&#x27;ve made, most recently played first. Double-click to pick up where you left off. Narrating a different set of pages now makes a new audiobook instead of replacing the last one.</li>
+<li><b>Less than half the size</b>: new audiobooks are saved as M4A, about 15 MB per hour of listening. An 8-hour book went from about 260 MB to under 120 MB. MP3 and WAV are still in Settings.</li>
+<li><b>Old audio clears itself</b>: audio you haven&#x27;t played for 2 weeks is removed, and so is the least recently played once there&#x27;s more than 1 GB. Change either in Settings ▸ Storage. The read-along text is always kept (a few MB even for a long book), so a removed audiobook stays in the Library and can be re-made with one click. You can also remove audio yourself from the Library.</li>
+</ul>
+<h3>Smoother with long books</h3>
+<ul>
+<li>Opening big PDFs no longer beachballs, and reading scanned pages uses far less memory, starting with the pages you chose.</li>
+<li>Generation recovers from a bad chunk instead of failing the whole book, and switching back to a voice reuses what was already made.</li>
+<li>The reader and player use less power while listening, and nothing animates while paused.</li>
+<li>Exports happen in the background, and closing the reader while generating stops the work cleanly.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.6/Narrate.zip" type="application/octet-stream" sparkle:edSignature="w8dS3jhp2loBFgO0fcf1+VVQ4AZ2FwNhVLLSSwjEyjre0YJUO1fxlAetvkOCsagNQOb3YLng+vtV1USRjaARAg==" length="134246481" />
+    </item>
+    <item>
       <title>Narrate 2.7.5</title>
       <pubDate>Tue, 08 Dec 2026 01:21:53 GMT</pubDate>
       <sparkle:version>14</sparkle:version>
