@@ -322,7 +322,11 @@ def encode_chunks(paths: list[str], path: str, fmt: str, sr: int = SAMPLE_RATE,
     memory. The file is written under a hidden temporary name and only renamed into place once it's
     complete; on cancel (`should_stop`, checked between chunks → InterruptedError) or any failure,
     ffmpeg is killed and the partial file removed. Returns (final path, total frames)."""
-    base = os.path.splitext(path)[0]
+    # out_base normally has no extension, and a stem like "Smith et al. 2019 – Fenrir" must keep
+    # everything after its dots, so only strip a real audio extension.
+    base, dot_ext = os.path.splitext(path)
+    if dot_ext.lower() not in (".mp3", ".m4a", ".wav"):
+        base = path
     ff = ffmpeg()
     ext = ".wav" if fmt == "wav" else ".m4a" if fmt == "m4a" and ff else ".mp3"
     out = base + ext

@@ -195,7 +195,9 @@ class Engine:
         # doesn't grow with the length of the book.
         done: dict[int, tuple[int, list]] = {}       # k -> (frames, [[start, end], ...])
         step = max(1, n // 100)
-        failures = 0                                  # consecutive chunks that failed to synthesize
+        # Failures in a row, counting only neighbouring chunks: stand-ins aren't cached, so a re-run
+        # synthesizes just those, back to back, and isolated ones mustn't add up to a "global" failure.
+        failures, last_failed = 0, -2
         seen = None
         prio = j = 0
 
@@ -235,7 +237,11 @@ class Engine:
                 else:
                     todo.append(k)
             for k, (audio, words), ok in self._synth(backend, plan, todo, voice, speed):
-                failures = 0 if ok else failures + 1
+                if ok:
+                    failures = 0
+                else:
+                    failures = failures + 1 if k == last_failed + 1 else 1
+                    last_failed = k
                 if failures >= 5:
                     raise RuntimeError(f"Speech synthesis keeps failing ({self.last_failure})")
                 key = _chunk_key(voice, speed, plan, k) if ok else None   # a stand-in is retried next run
