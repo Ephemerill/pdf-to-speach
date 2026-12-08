@@ -10,8 +10,9 @@ Ops: hello, warm_up, extract, sample, narrate, cancel, prioritize. Jobs run one 
 on a worker thread so `cancel` / `prioritize` can be read while a narration is in flight.
 
 `narrate` streams: it emits a `plan` event (the chunk list), then one `chunk` event per synthesized
-chunk (a WAV file the app can play immediately) in whatever order the app asked for via
-`prioritize`, and finally the assembled, encoded file as its result.
+(or cached) chunk (a WAV file the app can play immediately) in whatever order the app asked for via
+`prioritize`, then encodes the chunks into one file, writes its `.narrate.json` read-along sidecar
+next to it, and returns {path, duration, sidecar}.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import threading
 import traceback
 
 import numpy as np
+import soundfile as sf
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -44,6 +46,60 @@ def send(msg: dict) -> None:
         _proto.flush()
 
 
+# -- chunk cache ------------------------------------------------------------
+# The app keeps one chunk folder per voice+speed, so narrating a book again (switching back to a
+# voice, re-generating after a crash) only synthesizes chunks that aren't already there. Each chunk
+# is chunk-NNNNN.wav plus chunk-NNNNN.json naming what it holds; the JSON is written last, so a
+# chunk without one (interrupted, or a silent stand-in for a failure) is simply made again.
+
+def _chunk_path(chunk_dir: str, k: int) -> str:
+    return os.path.join(chunk_dir, f"chunk-{k:05d}.wav")
+
+
+def _chunk_key(voice: str, speed: float, plan: list[dict], k: int) -> str:
+    # The leading pause is baked into the audio, and it depends on the chunk before.
+    return hashlib.sha1(f"{voice}|{speed}|{tts.chunk_pause(plan, k)}|{plan[k]['text']}".encode()).hexdigest()
+
+
+def _write_json(path: str, obj) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def _load_chunk(chunk_dir: str, k: int, key: str, n_words: int, sr: int):
+    """(frames, timings) of a cached chunk k made from the same text, voice and speed, else None."""
+    wav = _chunk_path(chunk_dir, k)
+    try:
+        with open(wav[:-4] + ".json", encoding="utf-8") as f:
+            meta = json.load(f)
+        if meta.get("key") != key or len(meta["words"]) != n_words:
+            return None
+        info = sf.info(wav)
+        if info.samplerate != sr or abs(info.frames / sr - meta["duration"]) > 0.01:
+            return None                                 # truncated or replaced behind our back
+        return info.frames, meta["words"]
+    except Exception:  # noqa: BLE001 — missing or unreadable: synthesize it again
+        return None
+
+
+def _store_chunk(chunk_dir: str, k: int, key: str | None, audio, words, sr: int) -> tuple[int, list]:
+    wav = _chunk_path(chunk_dir, k)
+    meta = wav[:-4] + ".json"
+    try:
+        os.remove(meta)                                 # never let an old key vouch for new audio
+    except FileNotFoundError:
+        pass
+    tmp = wav + ".tmp"
+    sf.write(tmp, audio, sr, format="WAV", subtype="PCM_16")
+    os.replace(tmp, wav)
+    timings = [[w.start, w.end] for w in words]
+    if key:
+        _write_json(meta, {"key": key, "duration": round(len(audio) / sr, 3), "words": timings})
+    return len(audio), timings
+
+
 class Engine:
     def __init__(self) -> None:
         self.tts = tts.Engine()
@@ -52,6 +108,7 @@ class Engine:
         self.current_id: int | None = None
         self.cancelled: set = set()   # ids cancelled before their turn came
         self.priority = 0        # chunk index the listener wants next (see op_narrate)
+        self.last_failure = ""   # why the last chunk failed to synthesize, for the give-up message
         threading.Thread(target=self._worker, daemon=True).start()
 
     # -- job plumbing -------------------------------------------------------
@@ -118,6 +175,7 @@ class Engine:
         os.makedirs(chunk_dir, exist_ok=True)
 
         plan = self.tts.plan(paragraphs, tts.MAX_CHUNK)
+        n = len(plan)
         send({"id": rid, "event": "plan",
               "chunks": [{k: v for k, v in c.items() if k != "text"} for c in plan]})
         # A voice switched mid-book starts where the listener is (`start_word`, in reading order),
@@ -132,37 +190,119 @@ class Engine:
         sr = backend.sample_rate
         backend.should_stop = self.cancel.is_set
         batch = getattr(backend, "first_batch", 1)
-        pending = set(range(len(plan)))
-        done: dict[int, tuple] = {}
+        pending = set(range(n))
+        # Only timings are kept here, never audio: the chunk WAVs on disk are the audio, so memory
+        # doesn't grow with the length of the book.
+        done: dict[int, tuple[int, list]] = {}       # k -> (frames, [[start, end], ...])
+        step = max(1, n // 100)
+        # Failures in a row, counting only neighbouring chunks: stand-ins aren't cached, so a re-run
+        # synthesizes just those, back to back, and isolated ones mustn't add up to a "global" failure.
+        failures, last_failed = 0, -2
+        seen = None
+        prio = j = 0
+
+        def finish(k, frames, timings, cached):
+            done[k] = (frames, timings)
+            pending.discard(k)
+            send({"id": rid, "event": "chunk", "index": k, "path": _chunk_path(chunk_dir, k),
+                  "duration": round(frames / sr, 3), "words": timings})
+            # A cached run can deliver a whole book in a second; ~1% steps are plenty for the bar then.
+            if not cached or len(done) % step == 0 or len(done) == n:
+                self.progress(rid, done=len(done), total=n)
+
         while pending:
             if self.cancel.is_set():
                 raise InterruptedError
             # Serve the chunk the listener skipped to (and onwards) first, then go back for the gaps.
-            order = sorted(i for i in pending if i >= self.priority) + sorted(i for i in pending if i < self.priority)
-            ks = order[:batch]
+            # Positions count from `prio`, wrapping; everything before position j is done, so finding
+            # the next chunks doesn't re-sort everything pending for every chunk of a long book.
+            want = self.priority
+            if want != seen:
+                seen, prio, j = want, min(max(0, int(want)), n - 1), 0
+            ks, i = [], j
+            while len(ks) < batch and i < n:
+                k = (prio + i) % n
+                if k in pending:
+                    if not ks:
+                        j = i
+                    ks.append(k)
+                i += 1
             batch = getattr(backend, "batch_size", 1)
-            for k, (audio, words) in zip(ks, tts.synth_chunks(backend, plan, ks, voice, speed)):
-                path = os.path.join(chunk_dir, f"chunk-{k:05d}.wav")
-                with open(path, "wb") as f:
-                    f.write(tts.wav_bytes(audio, sr))
-                done[k] = (audio, words)
-                pending.discard(k)
-                send({"id": rid, "event": "chunk", "index": k, "path": path,
-                      "duration": round(len(audio) / sr, 3),
-                      "words": [[w.start, w.end] for w in words]})
-                self.progress(rid, done=len(done), total=len(plan))
 
-        self.progress(rid, label="Encoding…")
-        pieces, out_words = [], [[] for _ in paragraphs]
-        offset = 0.0
+            todo = []
+            for k in ks:
+                hit = _load_chunk(chunk_dir, k, _chunk_key(voice, speed, plan, k), plan[k]["words"], sr)
+                if hit:
+                    finish(k, *hit, cached=True)
+                else:
+                    todo.append(k)
+            for k, (audio, words), ok in self._synth(backend, plan, todo, voice, speed):
+                if ok:
+                    failures = 0
+                else:
+                    failures = failures + 1 if k == last_failed + 1 else 1
+                    last_failed = k
+                if failures >= 5:
+                    raise RuntimeError(f"Speech synthesis keeps failing ({self.last_failure})")
+                key = _chunk_key(voice, speed, plan, k) if ok else None   # a stand-in is retried next run
+                finish(k, *_store_chunk(chunk_dir, k, key, audio, words, sr), cached=False)
+        if self.cancel.is_set():
+            raise InterruptedError
+
+        self.progress(rid, label="Encoding…", done=0, total=n)
+        out, frames = tts.encode_chunks(
+            [_chunk_path(chunk_dir, k) for k in range(n)], req["out_base"], req.get("fmt", "mp3"), sr,
+            should_stop=self.cancel.is_set,
+            progress=lambda k: (k % step == 0 or k == n) and self.progress(rid, label="Encoding…", done=k, total=n))
+
+        # The read-along sidecar is written here rather than returned: for a long book it's megabytes
+        # of JSON, which the app would otherwise have to parse off one protocol line.
+        out_words: list[list] = [[] for _ in paragraphs]
+        offset = 0
         for k, c in enumerate(plan):
-            audio, words = done[k]
-            pieces.append(audio)
-            out_words[c["paragraph"]] += [[w.text, round(offset + w.start, 3), round(offset + w.end, 3)] for w in words]
-            offset += len(audio) / sr
-        full = np.concatenate(pieces) if pieces else np.zeros(sr // 2, np.float32)
-        out = tts.encode(full, req["out_base"], req.get("fmt", "mp3"), sr)
-        return {"path": out, "duration": round(len(full) / sr, 2), "paragraphs": out_words}
+            chunk_frames, timings = done[k]
+            t0 = offset / sr
+            out_words[c["paragraph"]] += [[w, round(t0 + a, 3), round(t0 + b, 3)]
+                                          for w, (a, b) in zip(c["text"].split(), timings)]
+            offset += chunk_frames
+        duration = round(frames / sr, 2)
+        voice_name = req.get("voice_name") or (tts.VOICE_BY_ID[voice].name if voice in tts.VOICE_BY_ID else voice)
+        sidecar = os.path.splitext(out)[0] + ".narrate.json"
+        _write_json(sidecar, {"path": out, "name": os.path.basename(out),
+                              "title": req.get("title") or os.path.splitext(os.path.basename(out))[0],
+                              "voice": voice_name, "duration": duration, "paragraphs": out_words, "voiceID": voice})
+        return {"path": out, "duration": duration, "sidecar": sidecar}
+
+    def _synth(self, backend, plan, ks, voice, speed):
+        """Yield (k, (audio, words), ok) for each chunk in ks. A chunk that fails is logged and replaced
+        by silence (ok=False) so one odd sentence can't sink an eight-hour book."""
+        if not ks:
+            return
+        backend.warm_up()              # a model that can't load fails the job here, not chunk by chunk
+        if len(ks) > 1:
+            try:
+                results = tts.synth_chunks(backend, plan, ks, voice, speed)
+            except InterruptedError:
+                raise
+            except Exception:  # noqa: BLE001 — retried one by one below, to find the culprit
+                results = None
+            if results is not None:
+                yield from ((k, r, True) for k, r in zip(ks, results))
+                return
+        for k in ks:
+            if self.cancel.is_set():
+                raise InterruptedError
+            try:
+                result = tts.synth_chunk(backend, plan, k, voice, speed)
+            except InterruptedError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.last_failure = str(e) or e.__class__.__name__
+                print(f"chunk {k} failed, using silence: {plan[k]['text'][:80]!r}", file=sys.stderr)
+                traceback.print_exc()
+                yield k, tts.silent_chunk(backend, plan, k), False
+            else:
+                yield k, result, True
 
     # -- stdin loop ---------------------------------------------------------
     def serve(self) -> None:

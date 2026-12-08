@@ -45,6 +45,7 @@ class Document:
 
 
 _WS = re.compile(r"[ \t ]+")
+_TEXT_FLAGS = fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE
 _HYPHEN_BREAK = re.compile(r"(\w)-\n(\w)")
 _LINE_BREAK = re.compile(r"(?<![.!?:;])\n(?!\n)")
 _PAGE_NUMBER = re.compile(r"^\s*[-–—(\[]?\s*(page\s*|p\.\s*)?\d{1,4}(\s*(of|/)\s*\d{1,4})?\s*[-–—)\]]?\s*$", re.I)
@@ -160,30 +161,49 @@ def _close_sections(entries: list[tuple[int, str, int]], page_count: int) -> lis
     return out
 
 
-def _heading_outline(doc: fitz.Document, progress: Callable[[str], None] | None = None) -> list[Section]:
+_HEADING_PAGES = 1500     # pages scanned for headings when there are no bookmarks
+
+
+def _heading_lines(d: dict) -> list[tuple[float, bool, str]]:
+    """(size, bold, text) of every non-empty line of a page's text dict, in the PDF's own block order
+    (`number`, i.e. as if extracted unsorted, so the first heading on a page is the same either way)."""
+    out = []
+    for block in sorted(d.get("blocks", []), key=lambda b: b.get("number", 0)):
+        for line in block.get("lines", []):
+            spans = [s for s in line.get("spans", []) if s.get("text", "").strip()]
+            if not spans:
+                continue
+            text = _WS.sub(" ", "".join(s["text"] for s in spans)).strip()
+            size = max(s["size"] for s in spans)
+            bold = any("bold" in s.get("font", "").lower() or s.get("flags", 0) & 16 for s in spans)
+            out.append((size, bold, text))
+    return out
+
+
+def _heading_outline(doc: fitz.Document, progress: Callable[[str], None] | None = None,
+                     known: dict[int, list[tuple[float, bool, str]] | None] | None = None) -> list[Section]:
     """No bookmarks: find headings by font size. The body size is whatever most characters are set
-    in; a heading is a short line noticeably larger than that (or a "Chapter N" line at any size)."""
+    in; a heading is a short line noticeably larger than that (or a "Chapter N" line at any size).
+    `known` holds `_heading_lines` for pages `extract` already read (0-based; None = unreadable), so a
+    big book isn't walked twice; only pages outside the extracted range are read here."""
+    known = known or {}
     size_chars: Counter = Counter()
     lines: list[tuple[int, float, bool, str]] = []     # (page, size, bold, text)
-    limit = min(doc.page_count, 1500)
+    limit = min(doc.page_count, _HEADING_PAGES)
     for pno in range(limit):
-        if progress and pno % 50 == 0:
-            progress(f"Looking for chapters… page {pno + 1} of {limit}")
-        try:
-            d = doc[pno].get_text("dict", flags=fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE)
-        except Exception:  # noqa: BLE001
-            continue
-        for block in d.get("blocks", []):
-            for line in block.get("lines", []):
-                spans = [s for s in line.get("spans", []) if s.get("text", "").strip()]
-                if not spans:
-                    continue
-                text = _WS.sub(" ", "".join(s["text"] for s in spans)).strip()
-                size = max(s["size"] for s in spans)
-                bold = any("bold" in s.get("font", "").lower() or s.get("flags", 0) & 16 for s in spans)
-                size_chars[round(size)] += len(text)
-                if 2 <= len(text) <= 100:
-                    lines.append((pno + 1, size, bold, text))
+        if pno in known:
+            page_lines = known[pno]
+        else:
+            if progress and pno % 50 == 0:
+                progress(f"Looking for chapters… page {pno + 1} of {limit}")
+            try:
+                page_lines = _heading_lines(doc[pno].get_text("dict", flags=_TEXT_FLAGS))
+            except Exception:  # noqa: BLE001
+                page_lines = None
+        for size, bold, text in page_lines or ():
+            size_chars[round(size)] += len(text)
+            if 2 <= len(text) <= 100:
+                lines.append((pno + 1, size, bold, text))
     if not size_chars:
         return []
     body = size_chars.most_common(1)[0][0]
@@ -265,8 +285,8 @@ def _span_join(parts: list[tuple[str, tuple]]) -> str:
     return out
 
 
-def _read_blocks(page: fitz.Page) -> list[_Block]:
-    d = page.get_text("dict", sort=True, flags=fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE)
+def _read_blocks(d: dict) -> list[_Block]:
+    """Blocks of a page's text dict (extracted with sort=True: reading order)."""
     blocks: list[_Block] = []
     for b in d.get("blocks", []):
         if b.get("type") != 0:
@@ -422,6 +442,12 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     start = max(1, first_page or 1)
     end = min(total, last_page or total)
 
+    # Bookmarks are cheap to read; without them the heading search needs every page's lines, which
+    # are collected here from the same text dict rather than by walking the book a second time.
+    outline = _bookmark_outline(doc) if with_outline else []
+    want_headings = with_outline and not outline and total >= 4
+    heading_lines: dict[int, list[tuple[float, bool, str]] | None] = {}
+
     pages: list[list[_Block]] = []
     rules: list[float | None] = []
     heights: list[float] = []
@@ -431,7 +457,16 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
             progress(f"Reading page {pno + 1} of {end}…")
         page = doc[pno]
         try:
-            blocks = _read_blocks(page)
+            d = page.get_text("dict", sort=True, flags=_TEXT_FLAGS)
+        except Exception:  # noqa: BLE001
+            d = None
+        if want_headings and pno < _HEADING_PAGES:
+            try:
+                heading_lines[pno] = _heading_lines(d) if d is not None else None
+            except Exception:  # noqa: BLE001
+                heading_lines[pno] = None
+        try:
+            blocks = _read_blocks(d) if d is not None else []
         except Exception:  # noqa: BLE001 — a malformed page shouldn't sink the whole book
             blocks = []
         if not blocks:
@@ -452,14 +487,10 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     clean_pages = [[b.text for b in page if b.kind == "body" and keep(b, b.text)] for page in pages]
     full_pages = [[b.full for b in page if keep(b, b.full)] for page in pages]
 
-    outline: list[Section] = []
-    source = "none"
-    if with_outline:
-        outline = _bookmark_outline(doc)
-        source = "bookmarks" if outline else "none"
-        if not outline and total >= 4:
-            outline = _heading_outline(doc, progress)
-            source = "headings" if outline else "none"
+    source = "bookmarks" if outline else "none"
+    if want_headings:
+        outline = _heading_outline(doc, progress, heading_lines)
+        source = "headings" if outline else "none"
     doc.close()
     # Pages outside a requested range are simply empty, so page numbers stay 1:1 with the file.
     pad_before, pad_after = [[] for _ in range(start - 1)], [[] for _ in range(end, total)]

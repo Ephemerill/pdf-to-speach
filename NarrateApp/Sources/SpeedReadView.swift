@@ -19,23 +19,13 @@ struct SpeedReadView: View {
     }()
 
     var body: some View {
-        let word = words.word(at: model.player.currentTime, in: timeline)
         GeometryReader { geo in
             let x = (geo.size.width * Self.focusX).rounded()
             // The middle of the open space: between the top and the floating player bar (and its margin).
             let midY = ((geo.size.height - PlayerBar.height - 16) / 2).rounded()
             ZStack(alignment: .topLeading) {
                 guides(width: geo.size.width, x: x, midY: midY)
-                if let word {
-                    let parts = Self.split(word)
-                    let lead = Self.width(parts.before) + Self.width(parts.focus) / 2
-                    (Text(parts.before) + Text(parts.focus).foregroundColor(Color(nsColor: .systemRed)) + Text(parts.after))
-                        .font(Font(Self.font))
-                        .foregroundStyle(.primary)
-                        .fixedSize()
-                        .offset(x: x - lead, y: midY - Self.baselineDrop)
-                        .accessibilityLabel(word)
-                }
+                SpokenWord(timeline: timeline, words: words, x: x, midY: midY)
             }
         }
         .background(.background)
@@ -70,9 +60,9 @@ struct SpeedReadView: View {
     /// From the top of the line to where the letters' visual middle is (halfway between the middle
     /// of the lowercase and of the capitals), so words sit centred between the rules rather than
     /// their line box, which carries extra room for ascenders and descenders.
-    private static let baselineDrop: CGFloat = font.ascender - (font.xHeight + font.capHeight) / 4
+    fileprivate static let baselineDrop: CGFloat = font.ascender - (font.xHeight + font.capHeight) / 4
 
-    private static func width(_ s: String) -> CGFloat {
+    fileprivate static func width(_ s: String) -> CGFloat {
         s.isEmpty ? 0 : (s as NSString).size(withAttributes: [.font: font]).width
     }
 
@@ -90,6 +80,38 @@ struct SpeedReadView: View {
     }
 }
 
+/// The word being spoken, the one part of speed reading that reads the clock. The clock ticks 30×/s
+/// and a word lasts about a third of a second, so the word itself is handed on only when it
+/// changes: measuring and drawing it happens once per word, not once per tick.
+private struct SpokenWord: View {
+    @Environment(AppModel.self) private var model
+    let timeline: Timeline
+    let words: WordIndex
+    let x: CGFloat, midY: CGFloat
+
+    var body: some View {
+        FocusWord(word: words.word(at: model.player.currentTime, in: timeline), x: x, midY: midY).equatable()
+    }
+}
+
+private struct FocusWord: View, Equatable {
+    let word: String?
+    let x: CGFloat, midY: CGFloat
+
+    var body: some View {
+        if let word {
+            let parts = SpeedReadView.split(word)
+            let lead = SpeedReadView.width(parts.before) + SpeedReadView.width(parts.focus) / 2
+            (Text(parts.before) + Text(parts.focus).foregroundColor(Color(nsColor: .systemRed)) + Text(parts.after))
+                .font(Font(SpeedReadView.font))
+                .foregroundStyle(.primary)
+                .fixedSize()
+                .offset(x: x - lead, y: midY - SpeedReadView.baselineDrop)
+                .accessibilityLabel(word)
+        }
+    }
+}
+
 /// The words in reading order with their start times, rebuilt only when the timeline changes
 /// (new timings arrive as chunks are generated); finding the word for a moment is a binary search.
 @MainActor
@@ -100,8 +122,8 @@ final class WordIndex {
 
     private func sync(_ t: Timeline) {
         guard key?.0 != t.id || key?.1 != t.version else { return }
+        if key?.0 != t.id { words = t.words }    // the timeline's own flattened copy: no O(words) rebuild per chunk
         key = (t.id, t.version)
-        words = t.paragraphs.flatMap { $0 }
         starts = t.wordStarts()
     }
 

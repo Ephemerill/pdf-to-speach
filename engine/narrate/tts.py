@@ -190,9 +190,15 @@ class Engine:
     def synth_timed(self, text: str, voice_id: str, speed: float = 1.0) -> tuple[np.ndarray, list[Word]]:
         """Audio plus one (word, start, end) per whitespace-separated word of `text`."""
         v = VOICE_BY_ID[voice_id]
-        audio, _, timings = self._get().create_timed(text, voice=v.id, speed=speed, lang=v.lang)
-        audio = audio.astype(np.float32)
         words = text.split()
+        try:
+            audio, _, timings = self._get().create_timed(text, voice=v.id, speed=speed, lang=v.lang)
+        except ValueError as e:
+            if "no phonemes" not in str(e):
+                raise
+            # Nothing speakable ("• • •", a row of symbols): a short beat of silence is the right reading.
+            audio, timings = np.zeros(int(SAMPLE_RATE * max(0.3, 0.1 * len(words))), np.float32), []
+        audio = audio.astype(np.float32)
         # Group phoneme timings into spoken words (separated by space phonemes).
         spoken: list[tuple[float, float]] = []
         cur: list = []
@@ -268,12 +274,25 @@ def synth_chunk(backend, plan: list[dict], k: int, voice_id: str, speed: float) 
     return _finish_chunk(backend, plan, k, audio, timed)
 
 
-def _finish_chunk(backend, plan: list[dict], k: int, audio: np.ndarray, timed: list[Word]) -> tuple[np.ndarray, list[Word]]:
-    c = plan[k]
+def chunk_pause(plan: list[dict], k: int) -> float:
+    """Seconds of silence baked in ahead of chunk k: a breath between sentences, more between paragraphs."""
     if k == 0:
-        pause = 0.0
-    else:
-        pause = 0.55 if plan[k - 1]["paragraph"] != c["paragraph"] else 0.18
+        return 0.0
+    return 0.55 if plan[k - 1]["paragraph"] != plan[k]["paragraph"] else 0.18
+
+
+def silent_chunk(backend, plan: list[dict], k: int) -> tuple[np.ndarray, list[Word]]:
+    """Stand-in for a chunk that couldn't be synthesized: silence about as long as reading it would
+    take, words evenly spaced, so the book still finishes and the read-along stays in step."""
+    words = plan[k]["text"].split()
+    total = max(0.5, 0.35 * len(words))
+    step = total / max(1, len(words))
+    audio = np.zeros(int(backend.sample_rate * total), np.float32)
+    return _finish_chunk(backend, plan, k, audio, [Word(w, i * step, (i + 1) * step) for i, w in enumerate(words)])
+
+
+def _finish_chunk(backend, plan: list[dict], k: int, audio: np.ndarray, timed: list[Word]) -> tuple[np.ndarray, list[Word]]:
+    pause = chunk_pause(plan, k)
     peak = float(np.abs(audio).max()) or 1.0
     audio = audio * min(1.0, 0.95 / peak)              # gentle peak normalisation, never clips
     if pause:
@@ -295,26 +314,73 @@ def ffmpeg() -> str | None:
     return None
 
 
-def encode(audio: np.ndarray, path: str, fmt: str, sr: int = SAMPLE_RATE) -> str:
-    """Write audio to `path` (extension chosen by fmt). Returns final path."""
-    base = os.path.splitext(path)[0]
-    if fmt == "wav":
-        out = base + ".wav"
-        sf.write(out, audio, sr, subtype="PCM_16")
-    elif fmt == "m4a" and ffmpeg():
-        out = base + ".m4a"
-        subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-f", "f32le", "-ar", str(sr),
-                        "-ac", "1", "-i", "pipe:0", "-c:a", "aac", "-b:a", "112k", "-movflags", "+faststart", out],
-                       input=audio.tobytes(), check=True)
-    else:
-        out = base + ".mp3"
-        if ffmpeg():
-            subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-f", "f32le", "-ar", str(sr),
-                            "-ac", "1", "-i", "pipe:0", "-c:a", "libmp3lame", "-q:a", "2", out],
-                           input=audio.tobytes(), check=True)
+def encode_chunks(paths: list[str], path: str, fmt: str, sr: int = SAMPLE_RATE,
+                  should_stop: Callable[[], bool] = lambda: False,
+                  progress: Callable[[int], None] | None = None) -> tuple[str, int]:
+    """Concatenate the chunk WAVs in `paths`, in order, into one file at `path` (extension chosen by
+    fmt). Chunks are streamed from disk one at a time, so an eight-hour book costs one chunk of
+    memory. The file is written under a hidden temporary name and only renamed into place once it's
+    complete; on cancel (`should_stop`, checked between chunks → InterruptedError) or any failure,
+    ffmpeg is killed and the partial file removed. Returns (final path, total frames)."""
+    # out_base normally has no extension, and a stem like "Smith et al. 2019 – Fenrir" must keep
+    # everything after its dots, so only strip a real audio extension.
+    base, dot_ext = os.path.splitext(path)
+    if dot_ext.lower() not in (".mp3", ".m4a", ".wav"):
+        base = path
+    ff = ffmpeg()
+    ext = ".wav" if fmt == "wav" else ".m4a" if fmt == "m4a" and ff else ".mp3"
+    out = base + ext
+    tmp = os.path.join(os.path.dirname(out), "." + os.path.basename(base) + ".partial" + ext)
+    proc = snd = None
+    frames = 0
+    try:
+        if ext != ".wav" and ff:
+            codec = (["-c:a", "aac", "-b:a", "112k", "-movflags", "+faststart"] if ext == ".m4a"
+                     else ["-c:a", "libmp3lame", "-q:a", "2"])
+            # ffmpeg's own errors go to our stderr (the app's log); a pipe nobody reads could fill and stall it.
+            proc = subprocess.Popen([ff, "-y", "-loglevel", "error", "-f", "s16le", "-ar", str(sr), "-ac", "1",
+                                     "-i", "pipe:0", *codec, tmp], stdin=subprocess.PIPE)
+            write = lambda a: proc.stdin.write(a.tobytes())  # noqa: E731
         else:
-            sf.write(out, audio, sr, format="MP3", bitrate_mode="VARIABLE", compression_level=0.25)
-    return out
+            snd = (sf.SoundFile(tmp, "w", sr, 1, "PCM_16", format="WAV") if ext == ".wav" else
+                   sf.SoundFile(tmp, "w", sr, 1, format="MP3", bitrate_mode="VARIABLE", compression_level=0.25))
+            write = snd.write
+        if not paths:
+            write(np.zeros(sr // 2, np.int16)); frames = sr // 2
+        for i, p in enumerate(paths):
+            if should_stop():
+                raise InterruptedError
+            audio, chunk_sr = sf.read(p, dtype="int16")
+            if chunk_sr != sr or audio.ndim != 1:
+                raise RuntimeError(f"{os.path.basename(p)} isn't {sr} Hz mono")
+            write(audio)
+            frames += len(audio)
+            if progress:
+                progress(i + 1)
+        if proc:
+            proc.stdin.close()
+            if proc.wait():
+                raise RuntimeError(f"ffmpeg failed while encoding (exit {proc.returncode})")
+        else:
+            snd.close()
+        os.replace(tmp, out)
+    except BaseException as e:
+        if proc:
+            proc.kill(); proc.wait()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        if snd:
+            snd.close()
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        if isinstance(e, BrokenPipeError):         # ffmpeg died mid-stream; it said why on stderr
+            raise RuntimeError(f"ffmpeg failed while encoding (exit {proc.returncode})") from e
+        raise
+    return out, frames
 
 
 def wav_bytes(audio: np.ndarray, sr: int = SAMPLE_RATE) -> bytes:

@@ -6,6 +6,12 @@ struct NarrateApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     private let model = AppModel.shared
 
+    init() {
+        // Writing to the engine after it died raises SIGPIPE, whose default action kills the app.
+        // Ignored, the write fails with EPIPE instead and the engine's failure is reported.
+        signal(SIGPIPE, SIG_IGN)
+    }
+
     var body: some Scene {
         Window("Narrate", id: "main") {
             ContentView()
@@ -79,8 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        AppModel.shared.engine.stop()
-        AppModel.shared.cleanupChunks()
+        AppModel.shared.willTerminate()
     }
 }
 
