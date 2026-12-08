@@ -4,12 +4,13 @@ struct ReaderView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("speedReading") private var speedReading = false
     let timeline: Timeline
+    @State private var sizes = FileSizes()
 
+    // Nothing in this body reads the player's clock: it ticks 30×/s while playing, and only the
+    // views that show it (the text, the scrubber, speed reading) re-run with it, not the toolbar,
+    // title and overlays.
     var body: some View {
-        ReadAlongTextView(timeline: timeline, timelineVersion: timeline.version, currentTime: model.player.currentTime,
-                          isPlaying: model.player.isPlaying, bottomInset: PlayerBar.height + 24,
-                          onWordTap: { t in model.player.seek(to: t); if !model.player.isPlaying { model.player.play() } },
-                          onPlayerKey: handle)
+        ReaderText(timeline: timeline, covered: speedReading, onPlayerKey: handle)
         // Speed reading sits over the text rather than replacing it, so switching back finds the
         // page where the narration is, without laying the book out again.
         .overlay { if speedReading { SpeedReadView(timeline: timeline).transition(.opacity) } }
@@ -64,7 +65,7 @@ struct ReaderView: View {
     /// The length of the recording itself, whatever the speed (the player bar shows listening time).
     private var subtitle: String {
         if let n = model.narration {
-            return "\(n.voice) · \(Format.time(n.duration)) recording · \(Format.bytes(n.fileSize)) \(n.format)"
+            return "\(n.voice) · \(Format.time(n.duration)) recording · \(Format.bytes(sizes.of(n))) \(n.format)"
         }
         return "\(timeline.voice) · about \(Format.time(timeline.duration)) recording · generating…"
     }
@@ -80,11 +81,44 @@ struct ReaderView: View {
     }
 }
 
+/// The book's text, the one part of the reader that follows the clock.
+private struct ReaderText: View {
+    @Environment(AppModel.self) private var model
+    let timeline: Timeline
+    let covered: Bool
+    let onPlayerKey: (ReaderTextView.PlayerKey) -> Void
+
+    var body: some View {
+        // Under speed reading the clock isn't read at all, so the hidden text doesn't re-run 30×/s;
+        // uncovering it re-runs this anyway, with the time it needs to catch up.
+        ReadAlongTextView(timeline: timeline, timelineVersion: timeline.version,
+                          currentTime: covered ? 0 : model.player.currentTime,
+                          isPlaying: model.player.isPlaying, covered: covered, bottomInset: PlayerBar.height + 24,
+                          onWordTap: { t in model.player.seek(to: t); if !model.player.isPlaying { model.player.play() } },
+                          onPlayerKey: onPlayerKey)
+    }
+}
+
+/// The finished file's size for the subtitle, looked up once per file instead of with a stat call
+/// every time the reader re-renders.
+@MainActor
+final class FileSizes {
+    private var key: (path: String, duration: Double)?
+    private var bytes: Int64 = 0
+
+    func of(_ n: Narration) -> Int64 {
+        if key?.path != n.path || key?.duration != n.duration {    // a new file, even if at the same path
+            key = (n.path, n.duration)
+            bytes = n.fileSize
+        }
+        return bytes
+    }
+}
+
 /// Transport controls floating on glass over the text.
 struct PlayerBar: View {
     @Environment(AppModel.self) private var model
     let timeline: Timeline
-    @State private var scrub: Double? = nil
     static let height: CGFloat = 96
 
     private var player: Player { model.player }
@@ -123,20 +157,7 @@ struct PlayerBar: View {
                     transport("forward.frame.fill", size: 13, help: "Next paragraph (↓)") { model.jumpParagraph(1) }
                         .keyboardShortcut(.downArrow, modifiers: [])
                 }
-                HStack(spacing: 10) {
-                    // Both ends read in listening time: at 2× a 10:00 recording is 5:00 from start to end.
-                    Text(Format.time((scrub ?? player.currentTime) / Double(player.rate))).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
-                    ZStack {
-                        ReadyTrack(timeline: timeline).frame(height: 4).padding(.horizontal, 6).allowsHitTesting(false)
-                        Slider(value: Binding(get: { scrub ?? player.currentTime }, set: { scrub = $0 }),
-                               in: 0...max(1, player.duration)) { editing in
-                            if !editing, let s = scrub { player.seek(to: s); scrub = nil }
-                        }
-                        .controlSize(.small)
-                    }
-                    Text(Format.time(player.duration / Double(player.rate))).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
-                }
-                .frame(width: 460)
+                PlayerClock(timeline: timeline)
             }
 
             Spacer(minLength: 8)
@@ -169,6 +190,54 @@ struct PlayerBar: View {
                 .frame(width: 32, height: 32).contentShape(Circle())
         }
         .buttonStyle(.plain).help(help)
+    }
+}
+
+/// The time under the transport, the one part of the bar that reads the clock. It ticks 30×/s,
+/// but the scrubber only gets what it can show: whole seconds for the labels, and the position in
+/// half-point steps along its 460pt (on an eight-hour book the knob moves a point a minute). Between
+/// visible changes SwiftUI sees the same values and leaves the slider alone.
+private struct PlayerClock: View {
+    @Environment(AppModel.self) private var model
+    let timeline: Timeline
+
+    var body: some View {
+        let p = model.player
+        let rate = Double(p.rate), duration = p.duration, t = p.currentTime
+        let step = max(1, duration) / 920
+        Scrubber(player: p, timeline: timeline, position: (t / step).rounded() * step, duration: duration, rate: rate,
+                 elapsed: Format.time(t / rate), total: Format.time(duration / rate))
+            .equatable()
+    }
+}
+
+private struct Scrubber: View, Equatable {
+    let player: Player
+    let timeline: Timeline
+    let position: Double, duration: Double, rate: Double
+    let elapsed: String, total: String
+    @State private var scrub: Double? = nil
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.player === b.player && a.timeline === b.timeline && a.position == b.position && a.duration == b.duration
+            && a.rate == b.rate && a.elapsed == b.elapsed && a.total == b.total
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            // Both ends read in listening time: at 2× a 10:00 recording is 5:00 from start to end.
+            Text(scrub.map { Format.time($0 / rate) } ?? elapsed).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+            ZStack {
+                ReadyTrack(timeline: timeline).frame(height: 4).padding(.horizontal, 6).allowsHitTesting(false)
+                Slider(value: Binding(get: { scrub ?? position }, set: { scrub = $0 }),
+                       in: 0...max(1, duration)) { editing in
+                    if !editing, let s = scrub { player.seek(to: s); scrub = nil }
+                }
+                .controlSize(.small)
+            }
+            Text(total).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+        }
+        .frame(width: 460)
     }
 }
 

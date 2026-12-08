@@ -11,16 +11,25 @@ struct VoiceOrb: View {
     let size: CGFloat
     let active: Bool        // its own sample is playing
     let level: Double       // audio level 0…1 while its sample plays
+    /// False holds the orb still on its current frame, and it carries on from that same frame when
+    /// it's true again. The player bar's orb only moves while the narration is speaking: a reader
+    /// sits paused for hours, and a shader redrawn 60×/s for nobody cost a tenth of a core.
+    var animating = true
+    /// Frames a second while Narrate is in front. The player's orb is 26pt, where 30 looks the same.
+    var frameRate: Double = 60
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appActive = NSApp.isActive
     @State private var appVisible = NSApp.occlusionState.contains(.visible)
+    @State private var heldAt: Double?      // the orb's own time while it's held still
+    @State private var lag: Double = 0      // time spent held, so it resumes where it stopped
 
     var body: some View {
         let p = Palette.of(voice)
         // Full rate while Narrate is in front, a slow idle while it's behind other apps (still alive,
         // but cheap on a laptop), and stopped when none of it is on screen.
-        TimelineView(.animation(minimumInterval: appActive ? 1.0 / 60 : 1.0 / 15, paused: reduceMotion || !appVisible)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600)
+        TimelineView(.animation(minimumInterval: appActive ? 1.0 / frameRate : 1.0 / 15,
+                                paused: reduceMotion || !appVisible || !animating)) { ctx in
+            let t = (heldAt ?? ctx.date.timeIntervalSinceReferenceDate - lag).truncatingRemainder(dividingBy: 3600)
             // Breathing is part of the temperament too: slow and deep for some, quick and shallow for others.
             let breath = reduceMotion ? 0 : sin(t * p.style.breathRate * 2 * .pi + p.style.phase) * p.style.breathDepth
             OrbSurface(palette: p, size: size, time: t, energy: active ? 1 : 0, level: level)
@@ -42,6 +51,10 @@ struct VoiceOrb: View {
         .animation(.spring(duration: 0.45, bounce: 0.3), value: active)
         .animation(.easeOut(duration: 0.08), value: level)
         .accessibilityHidden(true)
+        .onChange(of: animating, initial: true) { _, on in
+            let now = Date.now.timeIntervalSinceReferenceDate
+            if !on { heldAt = now - lag } else if let held = heldAt { lag = now - held; heldAt = nil }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in appActive = true }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in appActive = false }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeOcclusionStateNotification)) { _ in

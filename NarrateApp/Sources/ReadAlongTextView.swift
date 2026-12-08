@@ -13,6 +13,8 @@ struct ReadAlongTextView: NSViewRepresentable {
     let timelineVersion: Int
     let currentTime: Double
     let isPlaying: Bool
+    /// Speed reading is drawn over the text: while it is, the highlight and the scrolling stand still.
+    let covered: Bool
     let bottomInset: CGFloat          // space under the text for the floating player bar
     let onWordTap: (Double) -> Void
     let onPlayerKey: (ReaderTextView.PlayerKey) -> Void
@@ -28,6 +30,10 @@ struct ReadAlongTextView: NSViewRepresentable {
         // Lay out only what's on screen (and what a seek asks about), not the whole book up front:
         // contiguous layout of a 500k-character book took seconds every time it was invalidated.
         layout.allowsNonContiguousLayout = true
+        // And don't lay the rest out behind the reader's back either: background layout works through
+        // the whole book on the main thread whenever it idles (again after every width change), and
+        // each slice it finishes moves the text below it as estimated heights turn into real ones.
+        layout.backgroundLayoutEnabled = false
         storage.addLayoutManager(layout)
 
         let tv = ReaderTextView(frame: .zero, textContainer: container)
@@ -74,7 +80,7 @@ struct ReadAlongTextView: NSViewRepresentable {
         c.isPlaying = isPlaying
         if c.timelineID != timeline.id { c.load(timeline) }
         else if c.version != timelineVersion { c.refreshTimings(timeline) }
-        c.highlight(time: currentTime)
+        if covered { c.cover() } else { c.highlight(time: currentTime) }
     }
 
     @MainActor
@@ -93,6 +99,8 @@ struct ReadAlongTextView: NSViewRepresentable {
         private var current = -1
         private var follow = true
         private var resumeFollow: DispatchWorkItem?
+        /// Hidden under speed reading: no highlighting, no scrolling, until it's uncovered.
+        private var covered = false
 
         static let bodyFont: NSFont = {
             let base = NSFont.systemFont(ofSize: 18.5)
@@ -113,6 +121,7 @@ struct ReadAlongTextView: NSViewRepresentable {
             follow = true
             resumeFollow?.cancel(); resumeFollow = nil
             stopGlide()
+            onWord = false
             ranges.removeAll(keepingCapacity: true)
 
             // One string, one attribute run: a whole book builds in milliseconds this way, where
@@ -171,6 +180,8 @@ struct ReadAlongTextView: NSViewRepresentable {
         /// relays out the whole text, so during a live resize it waits for the frames to settle.
         @objc func frameChanged() {
             guard let tv = textView else { return }
+            retarget(widthChanged: tv.bounds.width != lastWidth)
+            lastWidth = tv.bounds.width
             let inset = max(44, (tv.bounds.width - 720) / 2)
             guard abs(tv.textContainerInset.width - inset) > 0.5 else { return }
             insetUpdate?.cancel()
@@ -196,10 +207,20 @@ struct ReadAlongTextView: NSViewRepresentable {
             return ans
         }
 
+        /// Speed reading went over the text. Nothing here can be seen, so the highlight stays where it
+        /// is and the glide stops: no recolouring, no display-link scrolling under the overlay.
+        func cover() {
+            guard !covered else { return }
+            covered = true
+            stopGlide()
+        }
+
         func highlight(time t: Double) {
             guard let tv = textView, let lm = tv.layoutManager, !ranges.isEmpty else { return }
             let i = index(for: t)
-            guard i != current else { return }
+            let uncovered = covered
+            covered = false
+            guard i != current || uncovered else { return }
             let jumped = current >= 0 && abs(i - current) > 1     // a seek / click, not the narration advancing
             // Colours are the layout manager's temporary attributes, not the text storage's: they only
             // affect drawing, so moving the highlight never invalidates layout — editing the storage
@@ -220,8 +241,10 @@ struct ReadAlongTextView: NSViewRepresentable {
             }
             current = i
             if i >= 0 {
-                if jumped { follow = true; resumeFollow?.cancel(); resumeFollow = nil }
-                keepVisible(ranges[i])
+                if jumped || uncovered { follow = true; resumeFollow?.cancel(); resumeFollow = nil }
+                // Back from speed reading the narration may be pages on: land on the word at once
+                // rather than gliding in from where the text was left.
+                keepVisible(ranges[i], force: uncovered)
             }
         }
 
@@ -251,19 +274,54 @@ struct ReadAlongTextView: NSViewRepresentable {
             return line.minY + along * line.height + tv.textContainerOrigin.y
         }
 
-        private func keepVisible(_ range: NSRange, force: Bool = false) {
-            guard follow, let scroll = scrollView, let tv = textView, let y = readingY(range) else { return }
+        /// The scroll position that puts a word on the reading line.
+        private func goal(for range: NSRange) -> CGFloat? {
+            guard let scroll = scrollView, let tv = textView, let y = readingY(range) else { return nil }
             let visible = scroll.contentView.bounds
             // While a big document is still being laid out its frame lags behind the text, so the
             // clamp trusts the word's own position over the frame height.
             let docHeight = max(tv.bounds.height, y + 400)
-            let goal = max(0, min(y - visible.height * 0.38, docHeight - visible.height))
+            return max(0, min(y - visible.height * 0.38, docHeight - visible.height))
+        }
+
+        /// The view is resting on the spoken word or gliding to it, rather than where the reader scrolled it.
+        private var onWord = false
+
+        private func keepVisible(_ range: NSRange, force: Bool = false) {
+            guard follow, !covered, let scroll = scrollView, let goal = goal(for: range) else { return }
+            onWord = true
             if force { setScroll(goal); stopGlide(); return }
             // A long jump (a seek far away) starts most of the way there, so it doesn't race past pages.
+            let visible = scroll.contentView.bounds
             let far = visible.height * 1.5
             if abs(goal - visible.minY) > far { setScroll(goal + (visible.minY < goal ? -far : far) / 3) }
             scrollGoal = goal
             startGlide()
+        }
+
+        private var lastWidth: CGFloat = 0
+        private var retargetPending = false
+
+        /// With non-contiguous layout the text view's height is an estimate that firms up as pages get
+        /// laid out, and the lines after a page move when it does, the spoken word with them. AppKit
+        /// shifts the view along with text that moves above it, but not exactly (by a line or so in
+        /// a long book), and a glide keeps aiming at where the word used to be. So when the height
+        /// changes while the view is on the word, the word is measured again and the view glides
+        /// the rest of the way. A width change is left alone: it relays out everything, and the
+        /// inset update puts the word back once the frames settle.
+        private func retarget(widthChanged: Bool) {
+            guard !widthChanged, onWord, !retargetPending else { return }
+            retargetPending = true
+            // Not from inside the frame change itself: that arrives in the middle of layout, which
+            // mustn't be asked about the text it's still laying out.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.retargetPending = false
+                guard self.onWord, self.current >= 0, let scroll = self.scrollView,
+                      let goal = self.goal(for: self.ranges[self.current]),
+                      abs(goal - (self.scrollGoal ?? scroll.contentView.bounds.minY)) > 0.5 else { return }
+                self.keepVisible(self.ranges[self.current])
+            }
         }
 
         private func setScroll(_ y: CGFloat) {
@@ -300,6 +358,7 @@ struct ReadAlongTextView: NSViewRepresentable {
         func userScrolled() {
             stopGlide()
             follow = false
+            onWord = false
             // Every scroll restarts the clock; after ten quiet seconds the narration takes over again
             // — but only if it's playing, so a paused reader stays where you left it.
             resumeFollow?.cancel()
