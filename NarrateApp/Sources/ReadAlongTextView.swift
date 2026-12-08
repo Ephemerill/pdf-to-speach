@@ -50,6 +50,7 @@ struct ReadAlongTextView: NSViewRepresentable {
         tv.postsFrameChangedNotifications = true
         tv.onWordTap = { [weak coord = context.coordinator] idx in coord?.tapped(charIndex: idx) }
         tv.onPlayerKey = onPlayerKey
+        tv.onUserScroll = { [weak coord = context.coordinator] in coord?.userScrolled() }
 
         let scroll = FollowScrollView()
         scroll.documentView = tv
@@ -309,15 +310,18 @@ struct ReadAlongTextView: NSViewRepresentable {
         /// changes while the view is on the word, the word is measured again and the view glides
         /// the rest of the way. A width change is left alone: it relays out everything, and the
         /// inset update puts the word back once the frames settle.
+        /// Only while the narration plays or a glide is under way: a paused reader resting on the word
+        /// may have moved off it in a way that never reaches userScrolled (a scroller-track click, say),
+        /// and pulling them back would undo that. A paused view gets no layout of its own to correct.
         private func retarget(widthChanged: Bool) {
-            guard !widthChanged, onWord, !retargetPending else { return }
+            guard !widthChanged, onWord, isPlaying || scrollGoal != nil, !retargetPending else { return }
             retargetPending = true
             // Not from inside the frame change itself: that arrives in the middle of layout, which
             // mustn't be asked about the text it's still laying out.
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.retargetPending = false
-                guard self.onWord, self.current >= 0, let scroll = self.scrollView,
+                guard self.onWord, self.isPlaying || self.scrollGoal != nil, self.current >= 0, let scroll = self.scrollView,
                       let goal = self.goal(for: self.ranges[self.current]),
                       abs(goal - (self.scrollGoal ?? scroll.contentView.bounds.minY)) > 0.5 else { return }
                 self.keepVisible(self.ranges[self.current])
@@ -415,6 +419,21 @@ final class ReaderTextView: NSTextView {
     /// text view is first responder, so space never page-scrolls the text instead of pausing.
     var onPlayerKey: ((PlayerKey) -> Void)?
     enum PlayerKey { case playPause, back, forward, previousParagraph, nextParagraph }
+    /// Scrolling from the keyboard (Page Down, End, ⌘↓…) or by dragging a selection past the edge
+    /// is the reader looking around, just like the scroll wheel, so auto-follow steps aside for it too.
+    var onUserScroll: (() -> Void)?
+
+    override func doCommand(by selector: Selector) {
+        let name = NSStringFromSelector(selector)
+        if name.hasPrefix("scroll") || name.hasPrefix("page") || name.hasPrefix("move") { onUserScroll?() }
+        super.doCommand(by: selector)
+    }
+
+    override func autoscroll(with event: NSEvent) -> Bool {
+        let scrolled = super.autoscroll(with: event)
+        if scrolled { onUserScroll?() }
+        return scrolled
+    }
 
     override func keyDown(with event: NSEvent) {
         guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return super.keyDown(with: event) }
