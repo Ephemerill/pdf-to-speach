@@ -55,10 +55,12 @@ final class AppModel {
     var ocrPending = IndexSet()
     var ocrTotal = 0
     private var ocrTask: Task<Void, Never>?
+    /// Those pages in the order they'll be read: the chosen ones first.
+    private var ocrQueue: PDFScan.Queue?
     /// Generating has to wait: some of the chosen pages haven't been read yet.
     var waitsForOCR: Bool {
         guard let d = document, d.isPDF else { return false }
-        return ocrPending.contains { d.selection.contains($0) }
+        return ocrPending.rangeView.contains { d.selection.intersects(integersIn: $0) }
     }
     var extractLabel = "Reading PDF…"
 
@@ -293,30 +295,25 @@ final class AppModel {
         isExtracting = true
         extractLabel = "Reading \(url.lastPathComponent)…"
         source = .pdf
+        let engine = engine
         Task {
             defer { isExtracting = false }
             do {
-                let r = try await engine.call("extract", ["path": url.path]) { p in
-                    if let label = p["label"] as? String { Task { @MainActor in self.extractLabel = label } }
-                }
-                let blocks = r["page_blocks"] as? [[String]] ?? []
-                var allBlocks = r["page_blocks_all"] as? [[String]] ?? []
-                if allBlocks.count != blocks.count { allBlocks = blocks }
-                // Pages that are only pictures (a scan, a cover, a cartoon) are read with on-device OCR
-                // after the book is open, so there's no wait to start choosing pages and a voice.
-                let scanned = (r["scanned_pages"] as? [Int] ?? []).filter { blocks.indices.contains($0 - 1) }
-                guard blocks.contains(where: { !$0.isEmpty }) || allBlocks.contains(where: { !$0.isEmpty }) || !scanned.isEmpty else {
+                // The reply is every page's text: turning it into Swift strings and counting its words
+                // takes the better part of a second on a long book, so that happens off the main thread.
+                let read = try await Task.detached(priority: .userInitiated) {
+                    let r = try await engine.call("extract", ["path": url.path]) { p in
+                        if let label = p["label"] as? String { Task { @MainActor in self.extractLabel = label } }
+                    }
+                    return Self.document(fromExtract: r, url: url)
+                }.value
+                guard let (doc, scanned) = read else {
                     showToast("No readable text found in that PDF.", isError: true); return
                 }
-                let outline = (r["outline"] as? [[String: Any]] ?? []).enumerated().map { i, e in
-                    OutlineEntry(id: i, title: e["title"] as? String ?? "Untitled", level: e["level"] as? Int ?? 1,
-                                 first: e["first"] as? Int ?? 1, last: e["last"] as? Int ?? 1)
-                }
-                setDocument(SourceDocument(pdfName: r["name"] as? String ?? url.lastPathComponent, path: url.path,
-                                           pageBlocks: blocks, allBlocks: allBlocks, outline: outline,
-                                           outlineSource: r["outline_source"] as? String ?? "none"))
+                setDocument(doc)
                 if !scanned.isEmpty { readPictures(path: url.path, pages: scanned) }
-                if !outline.isEmpty, blocks.count > 30 {
+                let outline = doc.outline
+                if !outline.isEmpty, doc.pages > 30 {
                     // Count chapters, not every section heading in the outline.
                     let named = outline.filter { $0.title.lowercased().hasPrefix("chapter") }.count
                     let n = named >= 2 ? named : outline.filter { $0.level == 1 }.count
@@ -326,6 +323,27 @@ final class AppModel {
                 showToast("Couldn't read that PDF: \(error.localizedDescription)", isError: true)
             }
         }
+    }
+
+    /// The engine's `extract` reply as a document, plus its picture-only pages. nil when there's nothing to read.
+    nonisolated private static func document(fromExtract r: Engine.JSON, url: URL) -> (SourceDocument, [Int])? {
+        let blocks = r["page_blocks"] as? [[String]] ?? []
+        var allBlocks = r["page_blocks_all"] as? [[String]] ?? []
+        if allBlocks.count != blocks.count { allBlocks = blocks }
+        // Pages that are only pictures (a scan, a cover, a cartoon) are read with on-device OCR
+        // after the book is open, so there's no wait to start choosing pages and a voice.
+        let scanned = (r["scanned_pages"] as? [Int] ?? []).filter { blocks.indices.contains($0 - 1) }
+        guard blocks.contains(where: { !$0.isEmpty }) || allBlocks.contains(where: { !$0.isEmpty }) || !scanned.isEmpty else {
+            return nil
+        }
+        let outline = (r["outline"] as? [[String: Any]] ?? []).enumerated().map { i, e in
+            OutlineEntry(id: i, title: e["title"] as? String ?? "Untitled", level: e["level"] as? Int ?? 1,
+                         first: e["first"] as? Int ?? 1, last: e["last"] as? Int ?? 1)
+        }
+        let doc = SourceDocument(pdfName: r["name"] as? String ?? url.lastPathComponent, path: url.path,
+                                 pageBlocks: blocks, allBlocks: allBlocks, outline: outline,
+                                 outlineSource: r["outline_source"] as? String ?? "none")
+        return (doc, scanned)
     }
 
     func useText() {
@@ -341,11 +359,16 @@ final class AppModel {
 
     /// OCR the picture-only pages in the background, filling each in as it's read. A Generate pressed
     /// meanwhile waits only if it needs one of those pages, and starts by itself once they're in.
+    /// The chosen pages are read first; the rest wait while a narration is being generated.
     private func readPictures(path: String, pages: [Int]) {
         ocrPending = IndexSet(pages); ocrTotal = pages.count
+        let queue = PDFScan.Queue(pages, first: document?.selection ?? [])
+        ocrQueue = queue
         ocrTask = Task {
-            let found = await PDFScan.ocr(path: path, pages: pages) { [weak self] p, text, _, _ in
-                guard let self, self.document?.path == path else { return }
+            let found = await PDFScan.ocr(path: path, queue: queue, total: pages.count,
+                                          holdsRest: { self.isGenerating }) { p, text, _, _ in
+                // Cancelled (another file, or this one again): pages still in the pipe belong to the old one.
+                guard !Task.isCancelled, self.document?.path == path else { return }
                 if let text { self.document?.fillPage(p, clean: text.clean, all: text.all) }
                 self.ocrPending.remove(p)
                 if self.generateWhenReady, self.canGenerate { self.generateWhenReady = false; self.generate() }
@@ -360,7 +383,7 @@ final class AppModel {
     }
 
     private func stopReadingPictures() {
-        ocrTask?.cancel(); ocrTask = nil
+        ocrTask?.cancel(); ocrTask = nil; ocrQueue = nil
         ocrPending = []; ocrTotal = 0
         if generateWhenReady, status.isReady { generateWhenReady = false }
     }
@@ -381,18 +404,18 @@ final class AppModel {
     func applyRanges() {
         guard let doc = document, doc.isPDF else { return }
         let text = rangesText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { document?.selection = IndexSet(1...doc.pages); syncRangesText(); return }
+        if text.isEmpty { document?.selection = IndexSet(1...doc.pages); selectionChanged(); return }
         guard let set = SourceDocument.parseRanges(text, pages: doc.pages) else {
             showToast("Type page ranges like 6-13, 24-50.", isError: true); return
         }
         document?.selection = set
-        syncRangesText()
+        selectionChanged()
     }
 
     func setPages(_ set: IndexSet) {
         guard let doc = document, doc.isPDF else { return }
         document?.selection = set.intersection(IndexSet(1...doc.pages))
-        syncRangesText()
+        selectionChanged()
     }
 
     func selectAllPages() { if let doc = document, doc.isPDF { setPages(IndexSet(1...doc.pages)) } }
@@ -406,7 +429,11 @@ final class AppModel {
 
     func setSelected(_ entry: OutlineEntry, _ on: Bool) { select(entry.pages, on) }
 
-    private func syncRangesText() { rangesText = document?.rangesText ?? "" }
+    /// Show the new selection in the ranges field, and read whichever of its pages are still scans first.
+    private func selectionChanged() {
+        rangesText = document?.rangesText ?? ""
+        if let d = document { ocrQueue?.prioritize(d.selection) }
+    }
 
     func openPagePicker() {
         guard document?.isPDF == true else { return }
