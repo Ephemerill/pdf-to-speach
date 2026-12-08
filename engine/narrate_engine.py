@@ -11,8 +11,9 @@ on a worker thread so `cancel` / `prioritize` can be read while a narration is i
 
 `narrate` streams: it emits a `plan` event (the chunk list), then one `chunk` event per synthesized
 (or cached) chunk (a WAV file the app can play immediately) in whatever order the app asked for via
-`prioritize`, then encodes the chunks into one file, writes its `.narrate.json` read-along sidecar
-next to it, and returns {path, duration, sidecar}.
+`prioritize`, then encodes the chunks into one file (fmt m4a | mp3 | wav), writes its `.narrate.json`
+read-along sidecar next to it (with the request's speed, and its `info` object copied verbatim for
+the app's library), and returns {path, duration, sidecar}.
 """
 from __future__ import annotations
 
@@ -144,7 +145,9 @@ class Engine:
     # -- ops ----------------------------------------------------------------
     def op_hello(self, req):
         # sample_key changes whenever the sample script does, so the app can drop stale cached previews.
-        return {"version": 3, "ffmpeg": bool(tts.ffmpeg()), "model_ready": tts.model_ready(),
+        # aac: whether this Mac's HE-AAC encoder works, i.e. whether fmt "m4a" really gives an .m4a.
+        return {"version": 3, "ffmpeg": bool(tts.ffmpeg()), "aac": tts.aac_available(),
+                "model_ready": tts.model_ready(),
                 "voices": [v.__dict__ for v in tts.VOICES],
                 "sample_key": hashlib.sha1(tts.SAMPLE_TEXT.encode()).hexdigest()[:10]}
 
@@ -268,9 +271,13 @@ class Engine:
         duration = round(frames / sr, 2)
         voice_name = req.get("voice_name") or (tts.VOICE_BY_ID[voice].name if voice in tts.VOICE_BY_ID else voice)
         sidecar = os.path.splitext(out)[0] + ".narrate.json"
-        _write_json(sidecar, {"path": out, "name": os.path.basename(out),
-                              "title": req.get("title") or os.path.splitext(os.path.basename(out))[0],
-                              "voice": voice_name, "duration": duration, "paragraphs": out_words, "voiceID": voice})
+        meta = {"path": out, "name": os.path.basename(out),
+                "title": req.get("title") or os.path.splitext(os.path.basename(out))[0],
+                "voice": voice_name, "duration": duration, "paragraphs": out_words, "voiceID": voice,
+                "speed": speed}
+        if req.get("info") is not None:
+            meta["info"] = req["info"]                  # the app's (pages, source, created), kept for its library
+        _write_json(sidecar, meta)
         return {"path": out, "duration": duration, "sidecar": sidecar}
 
     def _synth(self, backend, plan, ks, voice, speed):

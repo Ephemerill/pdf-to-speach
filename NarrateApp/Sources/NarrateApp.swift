@@ -26,6 +26,7 @@ struct NarrateApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open PDF…") { model.chooseFile() }.keyboardShortcut("o")
+                Button("Library…") { model.showLibrary = true }.keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Choose Pages…") { model.openPagePicker() }.keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(model.document?.isPDF != true || model.showReader)
                 Button("New Document") { model.closeReader() }.keyboardShortcut("n").disabled(!model.showReader)
@@ -99,6 +100,7 @@ struct ContentView: View {
     static let readerSize = CGSize(width: 1120, height: 800)
 
     var body: some View {
+        @Bindable var model = model
         Group {
             if model.showReader, let t = model.timeline {
                 ReaderView(timeline: t)
@@ -107,6 +109,8 @@ struct ContentView: View {
             }
         }
         .background(WindowAccessor(window: $window))
+        // Here rather than on either screen, so it opens over the setup screen and the reader alike.
+        .sheet(isPresented: $model.showLibrary) { LibraryView().environment(model) }
         .onAppear { model.openWindow = { openWindow(id: $0) } }
         .onChange(of: model.showReader) { _, reading in
             resize(to: reading ? Self.readerSize : Self.homeSize, grow: reading)

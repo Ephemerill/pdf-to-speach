@@ -209,6 +209,21 @@ struct SourceDocument: Equatable {
     /// The selection the way people type it: "6-13, 24-50".
     var rangesText: String { Self.rangesText(selection) }
 
+    /// Some pages of a book, the way file names and the library show them: "pp. 12–14", "p. 5". A
+    /// long scattered selection is summed up instead, so the file name stays short: "pp. 3–198,
+    /// 66 pages #a1b2". The tag is a hash of the exact pages, so two different selections with the
+    /// same span and count get different files instead of one replacing the other.
+    static func pagesLabel(_ pages: IndexSet) -> String {
+        let ranges = rangesText(pages, dash: "–")
+        let full = (pages.count == 1 ? "p. " : "pp. ") + ranges
+        guard full.count > 60, let first = pages.first, let last = pages.last else { return full }
+        // FNV-1a: stable across launches, unlike Hasher.
+        var h: UInt32 = 2_166_136_261
+        for b in ranges.utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
+        let tag = String(format: "%04x", (h >> 16) ^ (h & 0xFFFF))
+        return "pp. \(first)–\(last), \(pages.count) pages #\(tag)"
+    }
+
     static func rangesText(_ pages: IndexSet, dash: String = "-") -> String {
         pages.rangeView.map { $0.count == 1 ? "\($0.lowerBound)" : "\($0.lowerBound)\(dash)\($0.upperBound - 1)" }
             .joined(separator: ", ")
@@ -306,6 +321,17 @@ struct Narration: Codable, Equatable, Identifiable {
     /// Added in 2.5; absent from older sidecars (then derived from the voice name). Sidecars from
     /// 2.5–2.6 may also carry a "quality" key; it's ignored.
     var voiceID: String? = nil
+    /// The reading speed built into the audio, and where it came from (added with the library;
+    /// absent from older sidecars).
+    var speed: Double? = nil
+    var info: Info? = nil
+
+    /// What the app tells the engine about a generation; the engine copies it into the sidecar as is.
+    struct Info: Codable, Equatable, Sendable {
+        var pages: String? = nil        // "pp. 12–14"; nil for a whole document, pasted text or a link
+        var source: String? = nil       // the PDF's path or the page's address
+        var created: String? = nil      // ISO 8601, UTC
+    }
 
     var id: String { path }
     var url: URL { URL(fileURLWithPath: path) }
@@ -321,7 +347,7 @@ struct Narration: Codable, Equatable, Identifiable {
 
     /// Also O(words) — the engine writes a finished book's sidecar, and the app loads it off the main thread.
     static func load(sidecar: URL) throws -> Narration {
-        var n = try JSONDecoder().decode(Narration.self, from: Data(contentsOf: sidecar))
+        var n = try decode(sidecar: sidecar)
         if !FileManager.default.fileExists(atPath: n.path) {
             // An exported pair: the audio sits next to the sidecar ("Book – Heart.mp3" beside
             // "Book – Heart.narrate.json"), not where Narrate first wrote it.
@@ -335,6 +361,12 @@ struct Narration: Codable, Equatable, Identifiable {
             n.name = (found as NSString).lastPathComponent
         }
         return n
+    }
+
+    /// The sidecar alone, whether or not its audio is still there (a book whose audio was removed to
+    /// save space is re-made from this). O(words): off the main thread.
+    static func decode(sidecar: URL) throws -> Narration {
+        try JSONDecoder().decode(Narration.self, from: Data(contentsOf: sidecar))
     }
 }
 
