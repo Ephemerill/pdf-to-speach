@@ -23,7 +23,13 @@ final class Engine: @unchecked Sendable {
     private var nextID = 1
     private var pending: [Int: CheckedContinuation<JSON, Error>] = [:]
     private var progress: [Int: Progress] = [:]
-    private(set) var isRunning = false
+    /// Written by the termination handler on a background thread, so only touched under `lock`.
+    private var running = false
+    var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return running }
+    /// Requests are written to the engine's stdin here, in order. A narrate request carries the whole
+    /// book (a megabyte or more) and a pipe holds 64 KB: written on the main thread, it stalled the UI
+    /// until the engine had read it all — and forever if the engine had hung.
+    private let writer = DispatchQueue(label: "com.narrate.engine.stdin")
 
     /// Called (off the main thread) when the process dies unexpectedly.
     var onExit: ((Int32) -> Void)?
@@ -45,7 +51,7 @@ final class Engine: @unchecked Sendable {
         process.terminationHandler = { [weak self] p in
             guard let self else { return }
             elog.error("engine exited with status \(p.terminationStatus)")
-            self.isRunning = false
+            self.lock.lock(); self.running = false; self.lock.unlock()
             self.failAll("The narration engine stopped unexpectedly (exit \(p.terminationStatus)).")
             self.onExit?(p.terminationStatus)
         }
@@ -54,8 +60,13 @@ final class Engine: @unchecked Sendable {
             if data.isEmpty { h.readabilityHandler = nil; return }
             self?.consume(data)
         }
-        try process.run()
-        isRunning = true
+        // Set before launching: a process that dies at once runs the termination handler, and that
+        // must be what's left in `running`.
+        lock.lock(); running = true; lock.unlock()
+        do { try process.run() } catch { lock.lock(); running = false; lock.unlock(); throw error }
+        // A write after the engine died must fail with EPIPE, not kill the app with SIGPIPE (the app
+        // also ignores SIGPIPE at launch; this holds for this descriptor whatever else changes that).
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         elog.info("engine started pid=\(self.process.processIdentifier)")
     }
 
@@ -73,24 +84,25 @@ final class Engine: @unchecked Sendable {
 
     /// Send a request and wait for its result.
     func call(_ op: String, _ args: JSON = [:], id reserved: Int? = nil, progress: Progress? = nil) async throws -> JSON {
-        guard isRunning else { throw Failure(message: "The narration engine isn't running.", cancelled: false) }
         var req = args
         req["op"] = op
         return try await withCheckedThrowingContinuation { cont in
             lock.lock()
+            guard running else {
+                lock.unlock()
+                cont.resume(throwing: Failure(message: "The narration engine isn't running.", cancelled: false))
+                return
+            }
             let id: Int
             if let reserved { id = reserved } else { id = nextID; nextID += 1 }
             req["id"] = id
             pending[id] = cont
             if let progress { self.progress[id] = progress }
             lock.unlock()
-            do {
-                var line = try JSONSerialization.data(withJSONObject: req)
-                line.append(0x0A)
-                try input.fileHandleForWriting.write(contentsOf: line)
-            } catch {
-                lock.lock(); pending[id] = nil; self.progress[id] = nil; lock.unlock()
-                cont.resume(throwing: error)
+            let line: Data
+            do { line = try Self.line(req) } catch { fail(id, op, error); return }
+            writer.async { [self] in
+                do { try write(line) } catch { fail(id, op, error) }
             }
         }
     }
@@ -98,17 +110,43 @@ final class Engine: @unchecked Sendable {
     /// Ask the engine to abort whatever job is running (fire and forget).
     func cancelCurrent() { send("cancel") }
 
-    /// Fire-and-forget request; the reply is ignored.
+    /// Fire-and-forget request; the reply is ignored. A dead engine is logged, never thrown or crashed on.
     func send(_ op: String, _ args: JSON = [:]) {
         lock.lock()
+        guard running else { lock.unlock(); elog.error("\(op, privacy: .public) not sent: the engine isn't running"); return }
         let id = nextID; nextID += 1
         lock.unlock()
         var req = args
         req["id"] = id; req["op"] = op
-        if var line = try? JSONSerialization.data(withJSONObject: req) {
-            line.append(0x0A)
-            try? input.fileHandleForWriting.write(contentsOf: line)
+        guard let line = try? Self.line(req) else { elog.error("\(op, privacy: .public) not sent: unencodable"); return }
+        writer.async { [self] in
+            do { try write(line) } catch { elog.error("\(op, privacy: .public) not sent: \(error.localizedDescription, privacy: .public)") }
         }
+    }
+
+    private static func line(_ req: JSON) throws -> Data {
+        var line = try JSONSerialization.data(withJSONObject: req)
+        line.append(0x0A)
+        return line
+    }
+
+    /// On `writer` only. Once the engine is gone this throws (EPIPE) instead of writing.
+    private func write(_ line: Data) throws {
+        guard isRunning else { throw Failure(message: "The narration engine isn't running.", cancelled: false) }
+        do { try input.fileHandleForWriting.write(contentsOf: line) } catch {
+            throw Failure(message: "Couldn't reach the narration engine (\(error.localizedDescription)).", cancelled: false)
+        }
+    }
+
+    /// A request that never reached the engine. `failAll` may have answered it already (the engine died
+    /// meanwhile); whichever takes it out of `pending` resumes it, so it's resumed exactly once.
+    private func fail(_ id: Int, _ op: String, _ error: Error) {
+        lock.lock()
+        let cont = pending.removeValue(forKey: id)
+        progress[id] = nil
+        lock.unlock()
+        elog.error("\(op, privacy: .public) not sent: \(error.localizedDescription, privacy: .public)")
+        cont?.resume(throwing: error)
     }
 
     // MARK: - stdout parsing
