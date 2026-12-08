@@ -262,10 +262,13 @@ struct Narration: Codable, Equatable, Identifiable {
     var fileSize: Int64 { (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int64 ?? 0 }
     var format: String { (path as NSString).pathExtension.uppercased() }
 
+    /// O(words): a whole book's sidecar is megabytes, so call it off the main thread. Atomic, so a
+    /// crash mid-write never leaves a half sidecar that would make the audiobook unreopenable.
     func writeSidecar() throws {
-        try JSONEncoder().encode(self).write(to: sidecarURL)
+        try JSONEncoder().encode(self).write(to: sidecarURL, options: .atomic)
     }
 
+    /// Also O(words) — the engine writes a finished book's sidecar, and the app loads it off the main thread.
     static func load(sidecar: URL) throws -> Narration {
         var n = try JSONDecoder().decode(Narration.self, from: Data(contentsOf: sidecar))
         if !FileManager.default.fileExists(atPath: n.path) {

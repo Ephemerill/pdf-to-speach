@@ -151,6 +151,7 @@ final class AppModel {
         started = true
         Self.removeHighQualityLeftovers()
         Self.pruneOldAudiobooks()
+        Self.removeStaleChunkFolders()
         browser.onDownloadedPDF = { [weak self] file in
             self?.showToast("Saved the PDF to Downloads.", isError: false)
             self?.openPDF(file)
@@ -661,7 +662,7 @@ final class AppModel {
         script = Script(title: doc.isPDF ? (doc.name as NSString).deletingPathExtension : doc.name,
                         paragraphs: paragraphs, folder: folder, stem: stem, speed: speed, pdf: PDFExtract(doc))
         cleanupChunks()
-        chunkDir = FileManager.default.temporaryDirectory.appendingPathComponent("narrate-\(UUID().uuidString)")
+        chunkDir = Self.newChunkRoot()
         progress = GenerationProgress(label: "Warming up…")
         startJob(voiceID: voiceID, startWord: 0, switching: false)
     }
@@ -675,46 +676,77 @@ final class AppModel {
         let voice = Voice.named(voiceID)
         let label = voice.name
         let outBase = (s.folder as NSString).appendingPathComponent("\(s.stem) – \(label)")
-        // Each job its own folder: the old voice's files keep playing while the new one writes.
-        let dir = root.appendingPathComponent(String(j.id.uuidString.prefix(8)))
+        let dir = Self.voiceDir(root, voiceID: voice.id, speed: s.speed)
         let t0 = Date()
         Task {
+            let outcome: Result<Narration, Error>
             do {
                 let r = try await engine.call("narrate", [
                     "paragraphs": s.paragraphs, "voice": voice.id, "speed": s.speed, "fmt": format,
                     "out_base": outBase, "chunk_dir": dir.path, "start_word": startWord,
+                    "title": s.title, "voice_name": label,
                 ], id: rid) { p in
                     Task { @MainActor in self.handleGenerationEvent(p, job: j, switching: switching, startedAt: t0) }
                 }
-                guard job?.id == j.id else { return }       // superseded by another voice switch
-                if voiceSwitch?.job == j.id { performSwitch(at: voiceSwitch?.armedWord ?? currentWord()) }
-                job = nil
-                isGenerating = false
-                let words = (r["paragraphs"] as? [[[Any]]] ?? []).map { p in
-                    p.compactMap { w -> TimedWord? in
-                        guard w.count == 3, let t = w[0] as? String, let s = w[1] as? Double, let e = w[2] as? Double else { return nil }
-                        return TimedWord(text: t, start: s, end: e)
+                let n: Narration
+                if let sidecar = r["sidecar"] as? String {
+                    // The engine wrote the read-along file itself; reading a book's worth back is O(words).
+                    let url = URL(fileURLWithPath: sidecar)
+                    n = try await Task.detached(priority: .userInitiated) { try Narration.load(sidecar: url) }.value
+                } else {
+                    n = Self.legacyNarration(r, title: s.title, voice: voice, outBase: outBase)
+                    Task.detached(priority: .utility) {
+                        do { try n.writeSidecar() } catch { log.error("sidecar not written: \(error.localizedDescription, privacy: .public)") }
                     }
                 }
-                let path = r["path"] as? String ?? outBase
-                let n = Narration(path: path, name: (path as NSString).lastPathComponent, title: s.title,
-                                  voice: label, duration: r["duration"] as? Double ?? 0, paragraphs: words,
-                                  voiceID: voice.id)
-                try? n.writeSidecar()
-                narration = n
-                if !showReader { try openReader(Timeline(narration: n)); cleanupChunks() }
-                showToast("Finished. Use Export to keep a copy, or AirDrop it to your phone.", isError: false)
+                outcome = .success(n)
             } catch {
-                guard job?.id == j.id else { return }       // a cancelled, superseded job: nothing to say
-                job = nil
-                isGenerating = false
-                if voiceSwitch?.job == j.id { voiceSwitch = nil }
-                if !showReader { cleanupChunks() }          // reader was closed mid-way; the engine has stopped now
-                if let e = error as? Engine.Failure, e.cancelled {
-                    showToast("Cancelled", isError: false)
-                } else {
-                    showToast((switching ? "Couldn't switch voices: " : "Generation failed: ") + error.localizedDescription, isError: true)
-                }
+                outcome = .failure(error)
+            }
+            finish(j, root: root, switching: switching, outcome)
+        }
+    }
+
+    /// An engine older than the sidecar contract: the word timings come back in the result itself.
+    private static func legacyNarration(_ r: Engine.JSON, title: String, voice: Voice, outBase: String) -> Narration {
+        let words = (r["paragraphs"] as? [[[Any]]] ?? []).map { p in
+            p.compactMap { w -> TimedWord? in
+                guard w.count == 3, let t = w[0] as? String, let s = w[1] as? Double, let e = w[2] as? Double else { return nil }
+                return TimedWord(text: t, start: s, end: e)
+            }
+        }
+        let path = r["path"] as? String ?? outBase
+        return Narration(path: path, name: (path as NSString).lastPathComponent, title: title,
+                         voice: voice.name, duration: r["duration"] as? Double ?? 0, paragraphs: words, voiceID: voice.id)
+    }
+
+    private func finish(_ j: Job, root: URL, switching: Bool, _ outcome: Result<Narration, Error>) {
+        if abandoned.removeValue(forKey: j.id) != nil {
+            // The reader was closed (or Cancel pressed) while this ran: open nothing, play nothing. A book
+            // that finished anyway stays in the audiobook folder with its sidecar; its chunks can go now
+            // that the engine is done with them.
+            Self.discard(root)
+            if case .success(let n) = outcome { log.info("abandoned job finished anyway; kept \(n.name, privacy: .public)") }
+            return
+        }
+        guard job?.id == j.id else { return }       // superseded by another voice switch: nothing to say
+        switch outcome {
+        case .success(let n):
+            if voiceSwitch?.job == j.id { performSwitch(at: voiceSwitch?.armedWord ?? currentWord()) }
+            job = nil
+            isGenerating = false
+            narration = n
+            if !showReader { try? openReader(Timeline(narration: n)); cleanupChunks() }
+            showToast("Finished. Use Export to keep a copy, or AirDrop it to your phone.", isError: false)
+        case .failure(let error):
+            job = nil
+            isGenerating = false
+            if voiceSwitch?.job == j.id { voiceSwitch = nil }
+            if !showReader { cleanupChunks() }
+            if let e = error as? Engine.Failure, e.cancelled {
+                showToast("Cancelled", isError: false)
+            } else {
+                showToast((switching ? "Couldn't switch voices: " : "Generation failed: ") + error.localizedDescription, isError: true)
             }
         }
     }
@@ -741,10 +773,13 @@ final class AppModel {
             guard let index = p["index"] as? Int, let path = p["path"] as? String else { return }
             let words = (p["words"] as? [[Double]] ?? []).compactMap { $0.count == 2 ? (start: $0[0], end: $0[1]) : nil }
             let url = URL(fileURLWithPath: path), duration = p["duration"] as? Double ?? 0
-            if var sw = voiceSwitch, sw.job == j.id {
-                guard sw.chunks.indices.contains(index) else { return }
-                sw.chunks[index].url = url; sw.chunks[index].duration = duration; sw.chunks[index].words = words
-                voiceSwitch = sw
+            if voiceSwitch?.job == j.id {
+                guard index >= 0, index < voiceSwitch?.chunks.count ?? 0 else { return }
+                // In place, holding no copy: copying the switch out and back duplicated the whole book's
+                // chunk list on every chunk.
+                voiceSwitch?.chunks[index].url = url
+                voiceSwitch?.chunks[index].duration = duration
+                voiceSwitch?.chunks[index].words = words
                 trySwitch()
             } else if let t = timeline, t.chunks.indices.contains(index), !t.chunks[index].isReady {
                 t.receive(index: index, url: url, duration: duration, words: words)
@@ -769,10 +804,17 @@ final class AppModel {
         voiceID = id
         guard showReader, let t = timeline else { return }
         if id == t.voiceID {
-            // Back to the voice that's already playing: drop the switch in progress.
-            guard voiceSwitch != nil, let j = job else { return }
+            // Back to the voice that's already playing: drop the switch in progress (its plan may not
+            // even have arrived yet, so it's the job's voice that tells).
+            guard let j = job, j.voiceID != id else { return }
             cancel(j); job = nil; voiceSwitch = nil; isGenerating = false
-            if !t.isComplete { startJob(voiceID: id, startWord: currentWord(), switching: false) }
+            if t.isComplete, let n = lastNarration, Self.voiceID(of: n) == id {
+                narration = n                       // this voice's finished file is still there: nothing to redo
+            } else if !t.singleFile {
+                // Carry on with this voice. Its chunks are cached on disk, so only the missing ones are
+                // synthesized (none missing: the file is just encoded again).
+                startJob(voiceID: id, startWord: currentWord(), switching: false)
+            }
             return
         }
         if script == nil, let n = narration ?? lastNarration {
@@ -782,7 +824,7 @@ final class AppModel {
                             folder: Self.audiobooksDir.path, stem: stem, speed: speed)
         }
         guard script != nil else { return }
-        if chunkDir == nil { chunkDir = FileManager.default.temporaryDirectory.appendingPathComponent("narrate-\(UUID().uuidString)") }
+        if chunkDir == nil { chunkDir = Self.newChunkRoot() }
         if let old = job { cancel(old) }
         voiceSwitch = nil
         if narration != nil { lastNarration = narration }
@@ -793,6 +835,11 @@ final class AppModel {
     }
     /// The last finished file, kept so a reopened audiobook can still be re-voiced after a first switch.
     private var lastNarration: Narration?
+
+    /// Sidecars older than 2.5 name only the voice (as `Timeline(narration:)` reads them too).
+    private static func voiceID(of n: Narration) -> String? {
+        n.voiceID ?? Voice.all.first { n.voice.hasPrefix($0.name) }?.id
+    }
 
     private func cancel(_ j: Job) { engine.send("cancel", ["target": j.engineID]) }
 
@@ -843,15 +890,102 @@ final class AppModel {
         let at = starts.indices.contains(word) ? starts[word] : 0
         player.reload(at: max(0, at - 0.03))
         log.info("switchVoice: now speaking \(j.voiceID, privacy: .public) at word \(word)")
+        // The player has let go of the old voice's files (and no switch given up on is playing either):
+        // only the voice now playing, which is also the one being generated, keeps its folder. Earlier
+        // jobs have all ended — the engine runs one at a time and this one is already producing.
+        if let root = chunkDir, let s = script {
+            let keep = Self.voiceDir(root, voiceID: j.voiceID, speed: s.speed).lastPathComponent
+            for d in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            where d.lastPathComponent != keep {
+                Self.discard(d)
+            }
+        }
     }
 
+    // MARK: - Chunk folders
+
+    /// A session's chunks: one folder per generate (or per re-voiced reopened audiobook), in the temp folder.
+    private static func newChunkRoot() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("narrate-\(UUID().uuidString)")
+    }
+
+    /// Each voice and speed has one folder per session: the old voice's files keep playing while a new
+    /// one writes, and the engine reuses the chunks already there, so going back to a voice (or narrating
+    /// it again) only synthesizes what's missing.
+    private static func voiceDir(_ root: URL, voiceID: String, speed: Double) -> URL {
+        root.appendingPathComponent("\(voiceID)-" + String(format: "%.2f", speed))
+    }
+
+    /// Delete chunks without holding up the UI: a book's are thousands of files, a gigabyte or more.
+    /// The folder is renamed out of the way at once, then removed in the background (a quit midway
+    /// leaves a `narrate-trash-` folder, cleared at the next launch).
+    private static func discard(_ dir: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path) else { return }
+        let trash = fm.temporaryDirectory.appendingPathComponent("narrate-trash-\(UUID().uuidString)")
+        let doomed = (try? fm.moveItem(at: dir, to: trash)) != nil ? trash : dir
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: doomed) }
+    }
+
+    /// Chunk folders a crash or force-quit left behind (one book's can be over a gigabyte). Another copy
+    /// of Narrate may be running and using its own, so a folder goes only once nothing in it has changed
+    /// for 12 hours — except `discard`'s leftovers, which nothing uses.
+    private static func removeStaleChunkFolders() {
+        Task.detached(priority: .background) { removeStaleChunkFolders(in: FileManager.default.temporaryDirectory, olderThan: 12 * 3600) }
+    }
+
+    nonisolated static func removeStaleChunkFolders(in tmp: URL, olderThan age: TimeInterval) {
+        let fm = FileManager.default
+        let key: URLResourceKey = .contentModificationDateKey
+        let cutoff = Date().addingTimeInterval(-age)
+        func modified(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [key]))?.contentModificationDate ?? .distantPast }
+        let dirs = (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [key])) ?? []
+        var removed = 0
+        for d in dirs where d.lastPathComponent.hasPrefix("narrate-") {
+            if !d.lastPathComponent.hasPrefix("narrate-trash-") {
+                var recent = modified(d) >= cutoff
+                if !recent, let files = fm.enumerator(at: d, includingPropertiesForKeys: [key]) {
+                    for case let f as URL in files where modified(f) >= cutoff { recent = true; break }
+                }
+                if recent { continue }
+            }
+            if (try? fm.removeItem(at: d)) != nil { removed += 1 }
+        }
+        if removed > 0 { log.info("removed \(removed) stale chunk folders") }
+    }
+
+    /// Stop a job nobody is waiting for any more (the reader was closed, or Cancel pressed before it
+    /// opened). The app moves on at once; the engine may still be mid-chunk or mid-encode, so the
+    /// session's chunks stay until the job has really ended (`finish`).
+    private func abandon(_ j: Job) {
+        cancel(j)
+        if let root = chunkDir { abandoned[j.id] = root }
+        job = nil
+        isGenerating = false
+        voiceSwitch = nil
+        chunkDir = nil
+    }
+    /// Abandoned jobs still winding down in the engine, and their sessions' chunk folders.
+    private var abandoned: [UUID: URL] = [:]
+
     func cleanupChunks() {
-        if let d = chunkDir { try? FileManager.default.removeItem(at: d) }
+        if let d = chunkDir { Self.discard(d) }
         chunkDir = nil
     }
 
     func cancelGeneration() {
-        if let j = job { cancel(j) } else { engine.cancelCurrent() }
+        guard let j = job else { engine.cancelCurrent(); return }
+        if showReader { cancel(j); return }
+        // Still on the start screen: the reader mustn't pop open when the plan turns up after all.
+        abandon(j)
+        showToast("Cancelled", isError: false)
+    }
+
+    /// Quitting: stop the engine, and move the chunks out of the way (deleted now, or at the next launch).
+    func willTerminate() {
+        engine.stop()
+        cleanupChunks()
+        for root in abandoned.values { Self.discard(root) }
     }
 
     /// The listener skipped somewhere that isn't synthesized yet: make the engine go there next.
@@ -899,14 +1033,14 @@ final class AppModel {
 
     func closeReader() {
         player.stop()
-        if isGenerating { cancelGeneration() }
+        // A job still running is let go: whatever it finishes is kept, but it never reopens the reader.
+        if let j = job { abandon(j) } else { cleanupChunks() }
         voiceSwitch = nil
         showReader = false
         timeline = nil
         narration = nil
         lastNarration = nil
         script = nil
-        if !isGenerating { cleanupChunks() }
     }
 
 
@@ -924,7 +1058,7 @@ final class AppModel {
     /// Save the audio file somewhere of the user's choosing (iCloud Drive is the other easy route to
     /// a phone). Until then it only lives in the app's own folder.
     func exportAudio() {
-        guard let n = narration else { return }
+        guard let n = narration, !alreadyExporting() else { return }
         let panel = NSSavePanel()
         panel.title = "Export Audio"
         panel.message = "Save the audiobook as \(n.format). Save it in iCloud Drive to open it from the Files app on your phone."
@@ -932,13 +1066,14 @@ final class AppModel {
         panel.canCreateDirectories = true
         if let type = UTType(filenameExtension: n.url.pathExtension) { panel.allowedContentTypes = [type] }
         guard panel.runModal() == .OK, let dest = panel.url else { return }
-        export(to: dest) { try FileManager.default.copyItem(at: n.url, to: dest) }
+        let source = n.url
+        export(to: dest) { try FileManager.default.copyItem(at: source, to: $0) }
     }
 
     /// Save the read-along data (text with word timings) as JSON. Saved next to the exported audio
     /// with the name offered, dropping either file on Narrate reopens the book with read-along.
     func exportReadAlong() {
-        guard let n = narration else { return }
+        guard let n = narration, !alreadyExporting() else { return }
         let panel = NSSavePanel()
         panel.title = "Export Read-Along Data"
         panel.message = "Save the text and word timings as JSON. Keep it next to the exported audio to reopen the book in Narrate with read-along."
@@ -946,16 +1081,46 @@ final class AppModel {
         panel.canCreateDirectories = true
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let dest = panel.url else { return }
-        export(to: dest) { try JSONEncoder().encode(n).write(to: dest) }
+        export(to: dest) { try JSONEncoder().encode(n).write(to: $0) }
     }
 
-    private func export(to dest: URL, _ write: () throws -> Void) {
-        do {
-            if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
-            try write()
-            showToast("Saved “\(dest.lastPathComponent)” to \(dest.deletingLastPathComponent().lastPathComponent).", isError: false)
-        } catch {
-            showToast("Couldn't save it: \(error.localizedDescription)", isError: true)
+    private(set) var isExporting = false
+
+    private func alreadyExporting() -> Bool {
+        if isExporting { showToast("Already exporting…", isError: false) }
+        return isExporting
+    }
+
+    /// Off the main thread: a long book is over a gigabyte as WAV, and copying it to iCloud Drive or a
+    /// USB stick takes a while. Written under a temporary name beside `dest` and then swapped in, so
+    /// a failure part-way never leaves a truncated file — nor destroys one that was already there.
+    private func export(to dest: URL, _ write: @escaping @Sendable (URL) throws -> Void) {
+        guard !alreadyExporting() else { return }
+        isExporting = true
+        showToast("Exporting “\(dest.lastPathComponent)”…", isError: false)
+        Task {
+            defer { isExporting = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let fm = FileManager.default
+                    let tmp = dest.deletingLastPathComponent().appendingPathComponent(".\(dest.lastPathComponent).\(UUID().uuidString.prefix(8)).part")
+                    do {
+                        try write(tmp)
+                        if fm.fileExists(atPath: dest.path) {
+                            _ = try fm.replaceItemAt(dest, withItemAt: tmp)
+                        } else {
+                            try fm.moveItem(at: tmp, to: dest)
+                        }
+                    } catch {
+                        try? fm.removeItem(at: tmp)
+                        throw error
+                    }
+                }.value
+                showToast("Saved “\(dest.lastPathComponent)” to \(dest.deletingLastPathComponent().lastPathComponent).", isError: false)
+            } catch {
+                log.error("export failed: \(error.localizedDescription, privacy: .public)")
+                showToast("Couldn't save “\(dest.lastPathComponent)”: \(error.localizedDescription)", isError: true)
+            }
         }
     }
 
