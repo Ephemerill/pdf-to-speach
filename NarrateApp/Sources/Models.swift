@@ -52,6 +52,7 @@ struct SourceDocument: Equatable {
 
     /// Pasted / captured text, already in paragraphs.
     private var text: [String] = []
+    private var textWords = 0
     /// PDFs: text blocks per page (index 0 = page 1), in two readings — clean (no page numbers,
     /// running heads, footnotes or note marks) and literal. Everything the file has, so any set of
     /// pages can be narrated either way without going back to the engine.
@@ -59,24 +60,24 @@ struct SourceDocument: Equatable {
     private var allBlocks: [[String]] = []
     private var cleanWords: [Int] = []
     private var allWords: [Int] = []
+    /// The selected pages' word totals in each reading. Views show them on every redraw, so they're
+    /// kept up to date as the selection changes rather than summed over a thousand pages each time.
+    private var selectedClean = 0, selectedAll = 0
     /// Skip page numbers, running heads and footnotes (the "Skip page numbers & footnotes" option).
     var skipsNotes = true
     var pageBlocks: [[String]] { skipsNotes ? cleanBlocks : allBlocks }
-    private var pageWords: [Int] { skipsNotes ? cleanWords : allWords }
     /// How many words the clean reading leaves out of the selected pages.
-    var skippedWords: Int {
-        guard isPDF else { return 0 }
-        return selection.reduce(0) { $0 + (allWords.indices.contains($1 - 1) ? allWords[$1 - 1] - cleanWords[$1 - 1] : 0) }
-    }
+    var skippedWords: Int { isPDF ? selectedAll - selectedClean : 0 }
     var outline: [OutlineEntry] = []
     var outlineSource = "none"
     /// PDFs: the 1-based page numbers that will be narrated. Everything else in the file is ignored —
     /// the preview, the word count and the reader only ever see these pages.
-    var selection = IndexSet()
+    var selection = IndexSet() { didSet { countSelected() } }
 
     init(name: String, path: String?, pages: Int, paragraphs: [String], method: String?) {
         self.name = name; self.path = path; self.pages = pages; self.method = method
         text = paragraphs
+        textWords = paragraphs.reduce(0) { $0 + Self.wordCount($1) }
     }
 
     init(pdfName name: String, path: String, pageBlocks: [[String]], allBlocks: [[String]]?,
@@ -84,10 +85,11 @@ struct SourceDocument: Equatable {
         self.name = name; self.path = path; self.pages = pageBlocks.count
         cleanBlocks = pageBlocks
         self.allBlocks = allBlocks?.count == pageBlocks.count ? allBlocks! : pageBlocks
-        let count = { (b: [[String]]) in b.map { $0.reduce(0) { $0 + $1.split(separator: " ").count } } }
-        cleanWords = count(cleanBlocks); allWords = count(self.allBlocks)
+        let count = { (b: [String]) in b.reduce(0) { $0 + Self.wordCount($1) } }
+        cleanWords = cleanBlocks.map(count); allWords = self.allBlocks.map(count)
         self.outline = outline; self.outlineSource = outlineSource
         selection = IndexSet(1...max(1, pages))
+        countSelected()
     }
 
     var isPDF: Bool { pages > 0 }
@@ -95,9 +97,61 @@ struct SourceDocument: Equatable {
     /// A page read later (OCR of a picture-only page, done in the background) gets its text.
     mutating func fillPage(_ page: Int, clean: [String], all: [String]) {
         guard cleanBlocks.indices.contains(page - 1) else { return }
-        let count = { (b: [String]) in b.reduce(0) { $0 + $1.split(separator: " ").count } }
+        let count = { (b: [String]) in b.reduce(0) { $0 + Self.wordCount($1) } }
+        let (c, a) = (count(clean), count(all))
+        if selection.contains(page) {
+            selectedClean += c - cleanWords[page - 1]; selectedAll += a - allWords[page - 1]
+        }
         cleanBlocks[page - 1] = clean; allBlocks[page - 1] = all
-        cleanWords[page - 1] = count(clean); allWords[page - 1] = count(all)
+        cleanWords[page - 1] = c; allWords[page - 1] = a
+    }
+
+    private mutating func countSelected() {
+        var c = 0, a = 0
+        for range in selection.rangeView {
+            let lo = max(0, range.lowerBound - 1), hi = min(cleanWords.count, range.upperBound - 1)
+            for i in lo..<max(lo, hi) { c += cleanWords[i]; a += allWords[i] }
+        }
+        selectedClean = c; selectedAll = a
+    }
+
+    /// How many words `s.split(separator: " ")` gives, without building them: the runs of non-space
+    /// scalars. A space only splits there if it's a character of its own: a combining mark right after
+    /// it, or one of the few "prepended" marks right before it, joins it into a different character, so
+    /// text with one of those beside a space is counted character by character instead.
+    static func wordCount(_ s: String) -> Int {
+        var n = 0, prev: Unicode.Scalar = " ", start = true
+        for u in s.unicodeScalars {
+            if u == " " {
+                if !start, prev.value >= 0x600, joinsSpace(before: prev) { return characterWordCount(s) }
+            } else if prev == " " {
+                if !start, u.value >= 0x300, joinsSpace(after: u) { return characterWordCount(s) }
+                n += 1
+            }
+            prev = u; start = false
+        }
+        return n
+    }
+
+    private static func characterWordCount(_ s: String) -> Int {
+        var n = 0, inWord = false
+        for c in s { if c == " " { inWord = false } else if !inWord { inWord = true; n += 1 } }
+        return n
+    }
+
+    /// Could `u` share a character with the space before it? Marks, emoji modifiers and the like (and,
+    /// to be safe, anything not in this Mac's Unicode tables).
+    private static func joinsSpace(after u: Unicode.Scalar) -> Bool {
+        let p = u.properties
+        switch p.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark, .format, .unassigned, .surrogate: return true
+        default: return p.isGraphemeExtend || p.isEmojiModifier || u.value == 0xE33 || u.value == 0xEB3
+        }
+    }
+
+    /// Could `u` share a character with the space after it? Only Unicode's prepended marks, all in these ranges.
+    private static func joinsSpace(before u: Unicode.Scalar) -> Bool {
+        0x600...0x8FF ~= u.value || u.value == 0xD4E || 0x11000...0x11FFF ~= u.value
     }
 
     /// The paragraphs that will be narrated.
@@ -106,10 +160,7 @@ struct SourceDocument: Equatable {
         return Self.join(pageBlocks, pages: selection)
     }
 
-    var words: Int {
-        isPDF ? selection.reduce(0) { $0 + (pageWords.indices.contains($1 - 1) ? pageWords[$1 - 1] : 0) }
-              : text.reduce(0) { $0 + $1.split(separator: " ").count }
-    }
+    var words: Int { isPDF ? (skipsNotes ? selectedClean : selectedAll) : textWords }
 
     var preview: String {
         guard isPDF else { return String(text.joined(separator: "\n\n").prefix(600)) }
