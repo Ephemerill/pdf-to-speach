@@ -14,6 +14,7 @@ import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import product
 from typing import Callable
 
 import pymupdf as fitz
@@ -46,7 +47,10 @@ class Document:
 
 _WS = re.compile(r"[ \t ]+")
 _TEXT_FLAGS = fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE
-_HYPHEN_BREAK = re.compile(r"(\w)-\n(\w)")
+# Glyphs a font gives no Unicode for come out as U+FFFD or a private-use code (they show as "?" boxes).
+_UNREADABLE = "\ufffd\ue000-\uf01f\uf100-\uf8ff\U00100000-\U0010fffd"
+_GLYPH_BASE = 0x100000      # U+FFFD stands for any unnamed glyph; _page_dict tells them apart by number
+_HYPHEN_BREAK = re.compile(rf"([\w{_UNREADABLE}])-\n([\w{_UNREADABLE}])")
 _LINE_BREAK = re.compile(r"(?<![.!?:;])\n(?!\n)")
 _PAGE_NUMBER = re.compile(r"^\s*[-–—(\[]?\s*(page\s*|p\.\s*)?\d{1,4}(\s*(of|/)\s*\d{1,4})?\s*[-–—)\]]?\s*$", re.I)
 # Front-matter page numbers (only trusted in the top/bottom margin: "mix" is a word too).
@@ -63,6 +67,7 @@ def _clean_block(raw: str) -> str:
     raw = _WS.sub(" ", raw).strip()
     # Ligatures and odd glyphs that trip up the phonemizer
     raw = (raw.replace("ﬁ", "fi").replace("ﬂ", "fl").replace("ﬀ", "ff")
+              .replace("ﬃ", "ffi").replace("ﬄ", "ffl").replace("ﬅ", "ft").replace("ﬆ", "st")
               .replace("’", "'").replace("‘", "'").replace("“", '"')
               .replace("”", '"').replace("–", "-").replace("—", " - ")
               .replace("…", "..."))
@@ -90,6 +95,126 @@ def join_paragraphs(page_blocks: list[list[str]]) -> list[str]:
             else:
                 paragraphs.append(block)
     return paragraphs
+
+
+# ------------------------------------------------------------------ unreadable glyphs
+#
+# Converted ebooks often draw "fi", "Th" or "ft" as one glyph and don't say which letters it stands
+# for. The letters are recovered from the words around it: whichever spelling turns "\ufffdrst" or
+# "A\ue09der" into a real word, with the whole document voting on what each code means.
+
+_GLYPHS = ("fi", "fl", "ff", "ffi", "ffl", "ft", "Th", "tt", "ti", "fj", "fb", "fh", "fk", "ct", "st")
+_UNREADABLE_CHAR = re.compile(f"[{_UNREADABLE}]")
+_SYMBOL_FONT = re.compile("[\uf020-\uf0ff]")     # Word's Symbol and Wingdings codes: bullets, never letters
+_BROKEN_WORD = re.compile(rf"(?:[^\W\d_]|[{_UNREADABLE}])*[{_UNREADABLE}](?:[^\W\d_]|[{_UNREADABLE}])*")
+_WORD = re.compile(r"[^\W\d_]{3,}")
+_WORD_LIST = "/usr/share/dict/words"                    # on every Mac
+_SUFFIXES = (("ies", "y"), ("ied", "y"), ("es", ""), ("s", ""), ("ed", ""), ("ed", "e"), ("d", ""),
+             ("ing", ""), ("ing", "e"), ("er", ""), ("est", ""), ("ly", ""))
+
+
+def _page_dict(page: fitz.Page) -> dict:
+    """The page's text dict (reading order). Where the font names no character, MuPDF writes the same
+    U+FFFD for "fi" as for "fl", so each is replaced by a code carrying its glyph number."""
+    d = page.get_text("dict", sort=True, flags=_TEXT_FLAGS)
+    if not any("\ufffd" in s["text"] for b in d["blocks"] for ln in b.get("lines", []) for s in ln["spans"]):
+        return d
+
+    def at(point) -> tuple[float, float]:
+        return round(point[0], 1), round(point[1], 1)
+
+    try:
+        numbers = {at(c[2]): c[1] for span in page.get_texttrace() for c in span["chars"] if c[0] == 0xFFFD}
+        d = page.get_text("rawdict", sort=True, flags=_TEXT_FLAGS)
+    except Exception:  # noqa: BLE001
+        return d
+    for b in d["blocks"]:
+        for ln in b.get("lines", []):
+            for s in ln["spans"]:
+                s["text"] = "".join(
+                    chr(_GLYPH_BASE + numbers[at(c["origin"])])
+                    if c["c"] == "\ufffd" and 0 <= numbers.get(at(c["origin"]), -1) < 0xFFFD else c["c"]
+                    for c in s.pop("chars"))
+    return d
+
+
+class _Glyphs:
+    """Reads a document's unreadable glyphs back as letters."""
+
+    def __init__(self, texts: list[str]):
+        broken: Counter = Counter()
+        for t in texts:
+            if _UNREADABLE_CHAR.search(t):
+                broken.update(_BROKEN_WORD.findall(t))
+        self.words: set[str] = set()
+        self.votes: dict[str, Counter] = {}      # code → letters → how many different words they complete
+        self.meaning: dict[str, str] = {}        # code → its letters, where the words agree
+        if not broken:
+            return
+        try:
+            with open(_WORD_LIST, encoding="utf-8", errors="ignore") as f:
+                self.words = {w.strip().lower() for w in f}
+        except OSError:
+            pass
+        for t in texts:                                  # the document's own intact words count too
+            self.words.update(w.lower() for w in _WORD.findall(_BROKEN_WORD.sub(" ", t)))
+        total: Counter = Counter()
+        for word in broken:
+            fits = self._fits(word)
+            for char, letters in {pair for spelling in fits for pair in spelling}:
+                self.votes.setdefault(char, Counter())[letters] += 1
+            total.update({char for spelling in fits for char, _ in spelling})
+        for char, counts in self.votes.items():
+            letters = max(counts, key=lambda g: (counts[g], -_GLYPHS.index(g)))     # ties: the commoner ligature
+            if counts[letters] >= total[char] * 0.7:
+                self.meaning[char] = letters
+
+    def _known(self, word: str) -> bool:
+        w = word.lower()
+        if w in self.words:
+            return True
+        return any(w.endswith(end) and len(w) - len(end) >= 3 and w[:-len(end)] + base in self.words
+                   for end, base in _SUFFIXES)
+
+    def _fits(self, word: str) -> list[list[tuple[str, str]]]:
+        """Every way of reading the word's unreadable glyphs that gives a real word."""
+        chars = list(dict.fromkeys(_UNREADABLE_CHAR.findall(word)))
+        if len(chars) > 2 or len(word) < 2:
+            return []
+        out = []
+        for combo in product(_GLYPHS, repeat=len(chars)):
+            spelled = word
+            for char, letters in zip(chars, combo):
+                spelled = spelled.replace(char, letters)
+            if "Th" in spelled[1:] and "Th" in combo:    # the capital ligature only opens a word
+                continue
+            if self._known(spelled):
+                out.append(list(zip(chars, combo)))
+        return out
+
+    def _spell(self, m: re.Match) -> str:
+        word = m.group(0)
+        # A glyph is the same letters everywhere, so an agreed meaning wins even where it gives a word
+        # the list lacks (a name, "Mafico") and another reading happens to be in it ("Matico").
+        for char, letters in self.meaning.items():
+            word = word.replace(char, letters)
+        if not _UNREADABLE_CHAR.search(word):
+            return word
+        fits = self._fits(word)                          # no agreement: judge this word by itself
+        if fits:
+            for char, letters in max(fits, key=lambda f: sum(self.votes.get(c, {}).get(l, 0) for c, l in f)):
+                word = word.replace(char, letters)
+            return word
+        return _UNREADABLE_CHAR.sub(lambda c: max(self.votes[c[0]], key=lambda g: (self.votes[c[0]][g], -_GLYPHS.index(g))) if c[0] in self.votes else "", word)
+
+    def fix(self, text: str) -> str:
+        if _SYMBOL_FONT.search(text):
+            text = _WS.sub(" ", _SYMBOL_FONT.sub("", text)).strip()
+        if not _UNREADABLE_CHAR.search(text):
+            return text
+        # A glyph standing on its own (an icon, a fancy bullet) spells nothing and is left out.
+        text = _BROKEN_WORD.sub(lambda m: self._spell(m) if len(m[0]) > 1 else "", text)
+        return _WS.sub(" ", text).strip()
 
 
 # ------------------------------------------------------------------ outline
@@ -197,7 +322,7 @@ def _heading_outline(doc: fitz.Document, progress: Callable[[str], None] | None 
             if progress and pno % 50 == 0:
                 progress(f"Looking for chapters… page {pno + 1} of {limit}")
             try:
-                page_lines = _heading_lines(doc[pno].get_text("dict", flags=_TEXT_FLAGS))
+                page_lines = _heading_lines(_page_dict(doc[pno]))
             except Exception:  # noqa: BLE001
                 page_lines = None
         for size, bold, text in page_lines or ():
@@ -271,6 +396,8 @@ class _Block:
     rotated: bool
     marked: bool        # starts with a note mark (typed or raised)
     kind: str = "body"
+    x0: float = 0.0
+    x1: float = 0.0
 
 
 def _span_join(parts: list[tuple[str, tuple]]) -> str:
@@ -285,8 +412,31 @@ def _span_join(parts: list[tuple[str, tuple]]) -> str:
     return out
 
 
-def _read_blocks(d: dict) -> list[_Block]:
-    """Blocks of a page's text dict (extracted with sort=True: reading order)."""
+_MARGIN_NUMBER = re.compile(r"^\s*[\[(]?\d{1,4}[\])]?\s*$")
+
+
+def _margin_lines(b: dict) -> set[int]:
+    """Indexes of a block's lines that are lone numbers standing outside the other lines (the
+    reference pagination scholarly editions print in the margin, e.g. Adam–Tannery's "19"), which
+    a scan's OCR layer folds into the paragraph beside them."""
+    lines = b.get("lines", [])
+    out: set[int] = set()
+    texts = ["".join(s.get("text", "") for s in ln.get("spans", [])) for ln in lines]
+    for i, (ln, t) in enumerate(zip(lines, texts)):
+        if not _MARGIN_NUMBER.match(t) or not t.strip():
+            continue
+        others = [o["bbox"] for j, o in enumerate(lines) if j != i and texts[j].strip() and not _MARGIN_NUMBER.match(texts[j])]
+        if not others:
+            continue
+        x0, _, x1, _ = ln["bbox"]
+        if x1 < min(o[0] for o in others) - 2 or x0 > max(o[2] for o in others) + 2:
+            out.add(i)
+    return out
+
+
+def _read_blocks(d: dict, margin_numbers: bool = False) -> list[_Block]:
+    """Blocks of a page's text dict (extracted with sort=True: reading order). With `margin_numbers`
+    (a book spread), lone numbers in the margin beside a paragraph are left out of the clean text."""
     blocks: list[_Block] = []
     for b in d.get("blocks", []):
         if b.get("type") != 0:
@@ -295,9 +445,13 @@ def _read_blocks(d: dict) -> list[_Block]:
         size_chars: Counter = Counter()
         rotated = 0
         marked = False
+        skip = _margin_lines(b) if margin_numbers else set()
         for li, line in enumerate(b.get("lines", [])):
             spans = [s for s in line.get("spans", []) if s.get("text")]
             if not spans:
+                continue
+            if li in skip:
+                full_lines.append(_span_join([(s["text"], s["bbox"]) for s in spans]))
                 continue
             if abs(line.get("dir", (1, 0))[1]) > 0.1:
                 rotated += 1
@@ -335,31 +489,86 @@ def _read_blocks(d: dict) -> list[_Block]:
         size = size_chars.most_common(1)[0][0] if size_chars else 0.0
         x0, y0, x1, y1 = b["bbox"]
         blocks.append(_Block(text=clean, full=full, size=size, top=y0, bottom=y1,
-                             rotated=rotated == len(full_lines), marked=marked or bool(_NOTE_START.match(full))))
+                             rotated=rotated == len(full_lines),
+                             marked=marked or bool(_NOTE_START.match(clean if skip else full)), x0=x0, x1=x1))
     return blocks
 
 
-def _note_rule(page: fitz.Page) -> float | None:
-    """The y of the short horizontal rule above footnotes, if the page has one."""
-    w, h = page.rect.width, page.rect.height
-    best = None
-    try:
-        drawings = page.get_drawings()
-    except Exception:  # noqa: BLE001
+# ------------------------------------------------------------------ book spreads
+#
+# A scan of an open book often puts two book pages side by side on one landscape PDF page. Read in
+# plain top-to-bottom order, the lines of the two pages interleave. A spread is a landscape page whose
+# text leaves a clear vertical gutter near the middle, with a fair share of the text on either side;
+# each half is then read (and its running head, page number and notes recognised) as a page of its own.
+
+def _spread_gutter(d: dict, rect: fitz.Rect) -> float | None:
+    """The x of the gutter between the two book pages of a spread, or None for an ordinary page."""
+    w, h = rect.width, rect.height
+    if w < h * 1.2:
         return None
+    spans: list[tuple[float, float, int]] = []
+    for b in d.get("blocks", []):
+        if b.get("type") != 0:
+            continue
+        n = sum(len(s.get("text", "").strip()) for ln in b.get("lines", []) for s in ln.get("spans", []))
+        if n >= 20:                                  # margin numbers and specks don't block a gutter
+            spans.append((b["bbox"][0], b["bbox"][2], n))
+    total = sum(n for _, _, n in spans)
+    if total < 400:
+        return None
+    lo, hi = rect.x0 + w * 0.38, rect.x0 + w * 0.62
+    # The widest stretch of the middle band no text block crosses.
+    cuts = sorted([(max(lo, x0), min(hi, x1)) for x0, x1, _ in spans if x1 > lo and x0 < hi])
+    best, edge = (0.0, None), lo
+    for x0, x1 in cuts + [(hi, hi)]:
+        if x0 - edge > best[0]:
+            best = (x0 - edge, (edge + x0) / 2)
+        edge = max(edge, x1)
+    width, gutter = best
+    if gutter is None or width < w * 0.02:
+        return None
+    left = sum(n for x0, x1, n in spans if x1 <= gutter)
+    right = sum(n for x0, x1, n in spans if x0 >= gutter)
+    if min(left, right) < total * 0.2:
+        return None
+    return gutter
+
+
+def _spread_halves(d: dict, gutter: float) -> tuple[dict, dict]:
+    """The spread's text dict split into its left and right page, each still top to bottom."""
+    def side(left: bool) -> dict:
+        return {**d, "blocks": [b for b in d.get("blocks", [])
+                                if ((b["bbox"][0] + b["bbox"][2]) / 2 < gutter) == left]}
+    return side(True), side(False)
+
+
+def _note_rule(page: fitz.Page, half: tuple[float, float] | None = None,
+               drawings: list | None = None) -> float | None:
+    """The y of the short horizontal rule above footnotes, if the page (or, on a spread, the half
+    between the x's of `half`) has one."""
+    h = page.rect.height
+    left, w = (half[0], half[1] - half[0]) if half else (0.0, page.rect.width)
+    best = None
+    if drawings is None:
+        try:
+            drawings = page.get_drawings()
+        except Exception:  # noqa: BLE001
+            return None
     for dr in drawings:
         r = dr.get("rect")
         if r is None or r.height > 1.5 or not (25 <= r.width <= w * 0.45):
             continue
-        if not (h * 0.4 <= r.y0 <= h * (1 - _MARGIN * 0.5)) or r.x0 > w * 0.45:
+        if not (h * 0.4 <= r.y0 <= h * (1 - _MARGIN * 0.5)) or r.x0 - left > w * 0.45 or (half and r.x0 < left):
             continue
         if best is None or r.y0 > best:   # the lowest one: tables and figures sit higher up
             best = r.y0
     return best
 
 
-def _classify(pages: list[list[_Block]], rules: list[float | None], heights: list[float]) -> None:
-    """Fill in each block's kind (see the comment at the top of this section)."""
+def _classify(pages: list[list[_Block]], rules: list[float | None], heights: list[float],
+              halves: list[bool] | None = None) -> None:
+    """Fill in each block's kind (see the comment at the top of this section). `halves` marks the
+    entries of `pages` that are one book page of a spread, where book furniture is looked for too."""
     sizes: Counter = Counter()
     for page in pages:
         for b in page:
@@ -399,6 +608,10 @@ def _classify(pages: list[list[_Block]], rules: list[float | None], heights: lis
             elif n >= 4 and len(b.full) < 120 and exact_counts[b.full] >= max(3, n * 0.4):
                 b.kind = "header"
 
+    for page, h, half in zip(pages, heights, halves or [False] * n):
+        if half:
+            _book_furniture(page, h)
+
     def foot_run(page: list[_Block]) -> list[_Block]:
         """Body blocks at the bottom of the page with nothing body-sized below them."""
         run: list[_Block] = []
@@ -433,6 +646,31 @@ def _classify(pages: list[list[_Block]], rules: list[float | None], heights: lis
                     b.kind = "footnote"
 
 
+_ROMAN_FOLIO = re.compile(r"^\s*[ivxlcIVXLC:;.]{2,8}\s+\S|\S\s+[ivxlc]{2,8}\s*$")
+
+
+def _book_furniture(page: list[_Block], h: float) -> None:
+    """One book page of a scanned spread. Its running head is the top line in the margin with the
+    folio at one end ("10 Meditations on First Philosophy", "Meditation One 11", "xxii Introduction"
+    — an OCR'd roman folio may come out as "X:Xll"), even when the book doesn't repeat it often enough
+    for the document-wide test; the same at the foot. Short numbered notes standing outside the text
+    column ("AT VIII, 1") are margin references."""
+    wide = [b for b in page if b.kind == "body" and len(b.full) >= 60]
+    if wide:
+        col0, col1 = min(b.x0 for b in wide), max(b.x1 for b in wide)
+        for b in page:
+            if b.kind == "body" and len(b.full) <= 14 and any(c.isdigit() for c in b.full) \
+                    and (b.x1 <= col0 + 2 or b.x0 >= col1 - 2):
+                b.kind = "header"
+    rest = sorted((b for b in page if b.kind == "body"), key=lambda b: b.top)
+    if not rest:
+        return
+    for b, in_margin in ((rest[0], rest[0].bottom < h * _MARGIN * 1.4),
+                         (rest[-1], rest[-1].top > h * (1 - _MARGIN * 1.4))):
+        if in_margin and len(b.full) < 80 and (_NUMBERED_HEAD.search(b.full) or _ROMAN_FOLIO.search(b.full)):
+            b.kind = "header"
+
+
 # ------------------------------------------------------------------ extraction
 
 def extract(path: str, first_page: int | None = None, last_page: int | None = None,
@@ -451,13 +689,15 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     pages: list[list[_Block]] = []
     rules: list[float | None] = []
     heights: list[float] = []
+    owner: list[int] = []          # the 0-based PDF page each entry of `pages` comes from
+    halves: list[bool] = []        # whether that entry is one book page of a two-page spread
     scanned: list[int] = []
     for pno in range(start - 1, end):
         if progress and (pno - start + 1) % 25 == 0:
             progress(f"Reading page {pno + 1} of {end}…")
         page = doc[pno]
         try:
-            d = page.get_text("dict", sort=True, flags=_TEXT_FLAGS)
+            d = _page_dict(page)
         except Exception:  # noqa: BLE001
             d = None
         if want_headings and pno < _HEADING_PAGES:
@@ -466,31 +706,64 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
             except Exception:  # noqa: BLE001
                 heading_lines[pno] = None
         try:
-            blocks = _read_blocks(d) if d is not None else []
-        except Exception:  # noqa: BLE001 — a malformed page shouldn't sink the whole book
-            blocks = []
-        if not blocks:
+            gutter = _spread_gutter(d, page.rect) if d is not None else None
+        except Exception:  # noqa: BLE001
+            gutter = None
+        # A two-page spread is read as two pages, left then right; anything else as itself.
+        if gutter is None:
+            parts = [(d, None)]
+        else:
+            left, right = _spread_halves(d, gutter)
+            parts = [(left, (page.rect.x0, gutter)), (right, (gutter, page.rect.x1))]
+        found = False
+        drawings = None
+        for part, half in parts:
+            try:
+                blocks = _read_blocks(part, margin_numbers=half is not None) if part is not None else []
+            except Exception:  # noqa: BLE001 — a malformed page shouldn't sink the whole book
+                blocks = []
+            found = found or bool(blocks)
+            if blocks and half is not None and drawings is None:
+                try:
+                    drawings = page.get_drawings()
+                except Exception:  # noqa: BLE001
+                    drawings = []
+            pages.append(blocks)
+            rules.append(_note_rule(page, half, drawings) if blocks else None)
+            heights.append(page.rect.height)
+            owner.append(pno)
+            halves.append(half is not None)
+        if not found:
             try:
                 if page.get_images():
                     scanned.append(pno + 1)
             except Exception:  # noqa: BLE001
                 pass
-        pages.append(blocks)
-        rules.append(_note_rule(page) if blocks else None)
-        heights.append(page.rect.height)
-    _classify(pages, rules, heights)
+    glyphs = _Glyphs([b.full for blocks in pages for b in blocks])
+    for blocks in pages:
+        for b in blocks:
+            b.text, b.full = glyphs.fix(b.text), glyphs.fix(b.full)
+    for pno, lines in heading_lines.items():
+        if lines:
+            heading_lines[pno] = [(size, bold, glyphs.fix(t)) for size, bold, t in lines]
+    _classify(pages, rules, heights, halves)
 
     # Tables, figure axes and math soup are never worth reading; page numbers fail that test but are
     # kept in the literal reading.
     def keep(b: _Block, text: str) -> bool:
         return bool(text) and (b.kind == "page_number" or not _is_noise(text))
-    clean_pages = [[b.text for b in page if b.kind == "body" and keep(b, b.text)] for page in pages]
-    full_pages = [[b.full for b in page if keep(b, b.full)] for page in pages]
+    clean_pages: list[list[str]] = [[] for _ in range(start - 1, end)]
+    full_pages: list[list[str]] = [[] for _ in range(start - 1, end)]
+    for pno, blocks in zip(owner, pages):
+        clean_pages[pno - start + 1] += [b.text for b in blocks if b.kind == "body" and keep(b, b.text)]
+        full_pages[pno - start + 1] += [b.full for b in blocks if keep(b, b.full)]
 
     source = "bookmarks" if outline else "none"
     if want_headings:
         outline = _heading_outline(doc, progress, heading_lines)
         source = "headings" if outline else "none"
+    for section in outline:
+        section.title = glyphs.fix(section.title)
     doc.close()
     # Pages outside a requested range are simply empty, so page numbers stay 1:1 with the file.
     pad_before, pad_after = [[] for _ in range(start - 1)], [[] for _ in range(end, total)]
