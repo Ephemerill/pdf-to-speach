@@ -93,7 +93,82 @@ enum PDFScan {
     private static func read(_ doc: PDFDocument, _ p: Int) -> Page? {
         guard let page = doc.page(at: p - 1), let image = render(page),
               let lines = try? Capture.ocr(image), !lines.isEmpty else { return nil }
+        if let halves = spread(lines, aspect: Double(image.width) / Double(max(1, image.height))) {
+            // Each book page is read as a page of its own, left then right; a sentence that runs on
+            // from one to the other is re-joined like any page break.
+            return Page(clean: halves.flatMap { Capture.linesToParagraphs(bookFurnitureRemoved($0)) },
+                        all: halves.flatMap { Capture.linesToParagraphs($0, clean: false) })
+        }
         return Page(clean: Capture.linesToParagraphs(lines), all: Capture.linesToParagraphs(lines, clean: false))
+    }
+
+    // MARK: Two-page spreads
+
+    /// A scan of an open book often has two book pages side by side on one landscape page; read top
+    /// to bottom, their lines interleave. When the lines leave a clear vertical gutter near the middle
+    /// with a fair share of the text on each side, this returns each side's lines, with x rescaled
+    /// to 0…1 across that side so it reads like a page of its own. nil for anything else.
+    static func spread(_ lines: [Capture.Line], aspect: Double) -> [[Capture.Line]]? {
+        guard aspect >= 1.2 else { return nil }
+        let solid = lines.filter { $0.text.count >= 20 }        // margin numbers and specks don't block a gutter
+        let total = solid.reduce(0) { $0 + $1.text.count }
+        guard total >= 400 else { return nil }
+        let lo = 0.38, hi = 0.62
+        // The widest stretch of the middle band no line crosses.
+        var cuts: [(Double, Double)] = solid.filter { $0.x1 > lo && $0.x0 < hi }.map { l in (max(lo, l.x0), min(hi, l.x1)) }
+        cuts.sort { $0.0 < $1.0 }
+        cuts.append((hi, hi))
+        var edge = lo, widest = 0.0, gutter: Double? = nil
+        for (x0, x1) in cuts {
+            if x0 - edge > widest { widest = x0 - edge; gutter = (edge + x0) / 2 }
+            edge = max(edge, x1)
+        }
+        guard let g = gutter, widest >= 0.02 else { return nil }
+        let left = solid.filter { $0.x1 <= g }.reduce(0) { $0 + $1.text.count }
+        let right = solid.filter { $0.x0 >= g }.reduce(0) { $0 + $1.text.count }
+        guard Double(min(left, right)) >= 0.2 * Double(total) else { return nil }
+        func side(_ isLeft: Bool) -> [Capture.Line] {
+            let (a, b) = isLeft ? (0.0, g) : (g, 1.0)
+            return lines.filter { (($0.x0 + $0.x1) / 2 < g) == isLeft }.map { l in
+                var l = l
+                l.x0 = (l.x0 - a) / (b - a); l.x1 = (l.x1 - a) / (b - a)
+                return l
+            }
+        }
+        return [side(true), side(false)]
+    }
+
+    /// One book page of a spread, without what a book prints around the text: the running head at
+    /// the top with the folio at one end ("10 Meditations on First Philosophy", "Meditation One 11",
+    /// "xxii Introduction", which OCR may read as "X:Xll"), the same at the foot, and the short
+    /// numbered references in the margin beside the column (Adam–Tannery's "19", "AT VIII, 1"), which
+    /// would otherwise land in the middle of a sentence. Page numbers are left to `linesToParagraphs`.
+    static func bookFurnitureRemoved(_ lines: [Capture.Line]) -> [Capture.Line] {
+        let wide = lines.filter { $0.text.count >= 40 }
+        guard wide.count >= 4 else { return lines }
+        let col0 = Capture.median(wide.map(\.x0)), col1 = Capture.median(wide.map(\.x1))
+        let marginRef = { (l: Capture.Line) in
+            l.text.count <= 14 && l.text.contains { $0.isNumber } && (l.x1 <= col0 + 0.01 || l.x0 >= col1 - 0.01)
+        }
+        var kept = lines.filter { !marginRef($0) }.sorted { $0.y < $1.y }
+        let folio = #"^\s*(\d{1,4}|[ivxlcIVXLC:;.]{2,8})\s+\S|\S\s+(\d{1,4}|[ivxlc]{2,8})\s*$"#
+        // The top (or bottom) row, which Vision may have read as several pieces ("10" … "Meditations…").
+        func row(_ edge: Capture.Line) -> [Capture.Line] {
+            kept.filter { abs($0.y - edge.y) < 0.6 * max($0.h, edge.h) }.sorted { $0.x0 < $1.x0 }
+        }
+        func isHead(_ r: [Capture.Line]) -> Bool {
+            let text = r.map(\.text).joined(separator: " ")
+            return text.split(separator: " ").count <= 10 && text.range(of: folio, options: .regularExpression) != nil
+        }
+        if let top = kept.first, top.y < 0.1 {
+            let r = row(top)
+            if isHead(r) { kept.removeAll { l in r.contains { $0.y == l.y && $0.x0 == l.x0 } } }
+        }
+        if let foot = kept.last, foot.y + foot.h > 0.9 {
+            let r = row(foot)
+            if isHead(r) { kept.removeAll { l in r.contains { $0.y == l.y && $0.x0 == l.x0 } } }
+        }
+        return kept
     }
 
     /// The page as a bitmap about 2400 px on its long side — enough for Vision to read body text from a phone scan.
