@@ -6,7 +6,7 @@ The Swift app launches this as a subprocess and talks JSON lines over stdin/stdo
     ← {"id": 1, "event": "progress", ...}          (zero or more, for long jobs)
     ← {"id": 1, "result": {...}}  |  {"id": 1, "error": "message"}
 
-Ops: hello, warm_up, extract, sample, narrate, cancel, prioritize. Jobs run one at a time
+Ops: hello, warm_up, extract, sample, say, narrate, cancel, prioritize. Jobs run one at a time
 on a worker thread so `cancel` / `prioritize` can be read while a narration is in flight.
 
 `narrate` streams: it emits a `plan` event (the chunk list), then one `chunk` event per synthesized
@@ -31,6 +31,7 @@ import soundfile as sf
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from narrate import pronounce  # noqa: E402
 from narrate import epub_text, pdf_text, tts  # noqa: E402
 
 # The protocol owns the real stdout. Everything else (our prints, onnxruntime / phonemizer
@@ -57,9 +58,11 @@ def _chunk_path(chunk_dir: str, k: int) -> str:
     return os.path.join(chunk_dir, f"chunk-{k:05d}.wav")
 
 
-def _chunk_key(voice: str, speed: float, plan: list[dict], k: int) -> str:
-    # The leading pause is baked into the audio, and it depends on the chunk before.
-    return hashlib.sha1(f"{voice}|{speed}|{tts.chunk_pause(plan, k)}|{plan[k]['text']}".encode()).hexdigest()
+def _chunk_key(voice: str, speed: float, plan: list[dict], k: int, pron: str = "") -> str:
+    # The leading pause is baked into the audio, and it depends on the chunk before. `pron` names the
+    # pronunciation rules and the user's list entries that touch this chunk, so editing an entry
+    # re-makes only the chunks that contain that word.
+    return hashlib.sha1(f"{voice}|{speed}|{tts.chunk_pause(plan, k)}|{pron}|{plan[k]['text']}".encode()).hexdigest()
 
 
 def _write_json(path: str, obj) -> None:
@@ -149,7 +152,7 @@ class Engine:
         return {"version": 3, "ffmpeg": bool(tts.ffmpeg()), "aac": tts.aac_available(),
                 "model_ready": tts.model_ready(),
                 "voices": [v.__dict__ for v in tts.VOICES],
-                "sample_key": hashlib.sha1(tts.SAMPLE_TEXT.encode()).hexdigest()[:10]}
+                "sample_key": hashlib.sha1((tts.SAMPLE_TEXT + pronounce.VERSION).encode()).hexdigest()[:10]}
 
     def op_warm_up(self, req):
         self.tts.warm_up()
@@ -179,6 +182,22 @@ class Engine:
             f.write(tts.wav_bytes(audio, self.tts.sample_rate))
         return {"path": req["out"]}
 
+    def op_say(self, req):
+        """Speak `text` (a pronunciation-list preview). `entries`, when given, is the list to use instead
+        of the saved one, so an entry can be heard before it's saved. Returns the WAV path and the
+        phonemes spoken, in IPA."""
+        voice = req.get("voice") or "am_fenrir"
+        lexicon = None
+        if req.get("entries") is not None:
+            lexicon = pronounce.Lexicon(None)
+            lexicon.set_entries(req["entries"], self.tts.g2p(voice))
+        text = " ".join(str(req["text"]).split())
+        audio = self.tts.synth(text, voice, float(req.get("speed", 1.0)), lexicon)
+        with open(req["out"], "wb") as f:
+            f.write(tts.wav_bytes(audio, self.tts.sample_rate))
+        ps = self.tts.phonemes(text.split(), voice, lexicon)
+        return {"path": req["out"], "phonemes": pronounce.misaki_to_ipa(" ".join(p for p in ps if p))}
+
     def op_narrate(self, req):
         rid = req["id"]
         paragraphs = [re.sub(r"\s+", " ", p).strip() for p in req["paragraphs"]]
@@ -201,6 +220,10 @@ class Engine:
                 self.priority = c["index"]
         backend = self.tts
         sr = backend.sample_rate
+
+        def pron(k):
+            return backend.pronunciation_key(plan[k]["text"])
+
         backend.should_stop = self.cancel.is_set
         batch = getattr(backend, "first_batch", 1)
         pending = set(range(n))
@@ -244,7 +267,7 @@ class Engine:
 
             todo = []
             for k in ks:
-                hit = _load_chunk(chunk_dir, k, _chunk_key(voice, speed, plan, k), plan[k]["words"], sr)
+                hit = _load_chunk(chunk_dir, k, _chunk_key(voice, speed, plan, k, pron(k)), plan[k]["words"], sr)
                 if hit:
                     finish(k, *hit, cached=True)
                 else:
@@ -257,7 +280,7 @@ class Engine:
                     last_failed = k
                 if failures >= 5:
                     raise RuntimeError(f"Speech synthesis keeps failing ({self.last_failure})")
-                key = _chunk_key(voice, speed, plan, k) if ok else None   # a stand-in is retried next run
+                key = _chunk_key(voice, speed, plan, k, pron(k)) if ok else None   # a stand-in is retried next run
                 finish(k, *_store_chunk(chunk_dir, k, key, audio, words, sr), cached=False)
         if self.cancel.is_set():
             raise InterruptedError
@@ -321,6 +344,13 @@ class Engine:
             else:
                 yield k, result, True
 
+    def _side(self, req) -> None:
+        try:
+            send({"id": req.get("id"), "result": getattr(self, "op_" + req["op"])(req)})
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            send({"id": req.get("id"), "error": str(e) or e.__class__.__name__})
+
     # -- stdin loop ---------------------------------------------------------
     def serve(self) -> None:
         for line in sys.stdin:
@@ -342,6 +372,9 @@ class Engine:
             elif op == "prioritize":
                 self.priority = int(req.get("chunk", 0))
                 send({"id": req.get("id"), "result": {}})
+            elif op == "say":
+                # Previews run beside the job queue, so a word can be tried while a book is generating.
+                threading.Thread(target=self._side, args=(req,), daemon=True).start()
             elif op == "hello":
                 # Answer immediately (not queued) so the app can show state before the model loads.
                 send({"id": req.get("id"), "result": self.op_hello(req)})

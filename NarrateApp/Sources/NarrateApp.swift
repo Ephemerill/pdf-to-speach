@@ -38,6 +38,7 @@ struct NarrateApp: App {
             CommandGroup(after: .pasteboard) {
                 Button("Choose Voice…") { model.showVoicePicker = true }.keyboardShortcut("v", modifiers: [.command, .shift])
                     .disabled(model.showReader)
+                Button("Pronunciations…") { model.openWindow("pronunciations") }.keyboardShortcut("r", modifiers: [.command, .shift])
             }
             CommandGroup(after: .saveItem) {
                 Button("Save Pages as PDF…") { model.savePagesAsPDF() }.keyboardShortcut("s", modifiers: [.command, .shift])
@@ -67,6 +68,13 @@ struct NarrateApp: App {
         .defaultSize(width: 1100, height: 820)
         .windowResizability(.contentMinSize)
         .restorationBehavior(.disabled)   // never bring back an empty browser window on launch
+
+        Window("Pronunciations", id: "pronunciations") {
+            PronunciationsWindow().environment(model)
+        }
+        .defaultSize(width: 560, height: 560)
+        .windowResizability(.contentMinSize)
+        .restorationBehavior(.disabled)
 
         Window("Choose Pages", id: "pages") {
             PagePickerWindow().environment(model)

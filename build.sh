@@ -106,6 +106,10 @@ if $swift_only && [[ -d "$RES/python" ]]; then
 fi
 
 # ---------------------------------------------------------------- 2. Embedded Python + deps
+# The runtime is trimmed of pip once its deps are in, so new requirements mean a fresh runtime.
+if [[ -x "$PYDIR/bin/python3" && -f "$PYDIR/.deps-ok" && engine/requirements.txt -nt "$PYDIR/.deps-ok" ]]; then
+  rm -rf "$PYDIR"
+fi
 if [[ ! -x "$PYDIR/bin/python3" ]]; then
   echo "▸ Downloading relocatable Python ${PY_VER} (${PY_ARCH})…"
   curl -L --progress-bar -o "$BUILD/python.tar.gz" "$PY_URL"
@@ -126,7 +130,8 @@ if [[ ! -f "$PYDIR/.deps-ok" ]] || [[ engine/requirements.txt -nt "$PYDIR/.deps-
   "${RUN_PY[@]}" -m pip uninstall --quiet -y pip setuptools 2>/dev/null || true
   rm -rf "$PYDIR/lib/python${PY_VER%.*}"/{test,idlelib,tkinter,turtledemo,ensurepip,lib2to3,pydoc_data} \
          "$SP"/numpy/{_core,lib,linalg,fft,random,polynomial,ma,testing}/tests \
-         "$SP"/onnxruntime/{datasets,tools} "$SP"/pymupdf/mupdf-devel 2>/dev/null || true
+         "$SP"/onnxruntime/{datasets,tools} "$SP"/pymupdf/mupdf-devel \
+         "$SP"/misaki/data/{ja_words.txt,hanja.tsv,vi_symbols.json,vi_teencode.json} 2>/dev/null || true
   find "$PYDIR" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
   touch "$PYDIR/.deps-ok"
 fi

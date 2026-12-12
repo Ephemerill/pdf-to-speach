@@ -415,6 +415,51 @@ final class ReaderTextView: NSTextView {
         onWordTap?(characterIndexForInsertion(at: p))
     }
 
+    /// Right-click offers to fix how the word under the pointer (or the selected words) is spoken.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard let phrase = phrase(at: convert(event.locationInWindow, from: nil)) else { return menu }
+        let item = NSMenuItem(title: "Fix Pronunciation of “\(phrase)”…", action: #selector(fixPronunciation(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = phrase
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func fixPronunciation(_ sender: NSMenuItem) {
+        guard let phrase = sender.representedObject as? String else { return }
+        MainActor.assumeIsolated { AppModel.shared.fixPronunciation(phrase) }
+    }
+
+    /// The selection if the click is inside it (up to a few words), else the word under the point,
+    /// without surrounding punctuation.
+    private func phrase(at point: NSPoint) -> String? {
+        let text = string as NSString
+        guard text.length > 0 else { return nil }
+        let idx = min(characterIndexForInsertion(at: point), text.length - 1)
+        let sel = selectedRange()
+        var range: NSRange
+        if sel.length > 0, NSLocationInRange(idx, sel) || idx == NSMaxRange(sel) {
+            range = sel
+        } else {
+            var lo = idx, hi = idx
+            let ws = CharacterSet.whitespacesAndNewlines
+            func isSpace(_ i: Int) -> Bool { ws.contains(UnicodeScalar(text.character(at: i)) ?? " ") }
+            if isSpace(idx) { return nil }
+            while lo > 0 && !isSpace(lo - 1) { lo -= 1 }
+            while hi < text.length - 1 && !isSpace(hi + 1) { hi += 1 }
+            range = NSRange(location: lo, length: hi - lo + 1)
+        }
+        let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols)
+            .subtracting(CharacterSet(charactersIn: "ʾʿ'’-"))
+        var phrase = text.substring(with: range).trimmingCharacters(in: trim)
+        phrase = phrase.replacingOccurrences(of: "’s", with: "").replacingOccurrences(of: "'s", with: "")
+        let words = phrase.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty, words.count <= 4, phrase.count <= 60 else { return nil }
+        return words.joined(separator: " ")
+    }
+
     /// Player keys. SwiftUI's shortcuts normally catch these first; this is the fallback when the
     /// text view is first responder, so space never page-scrolls the text instead of pausing.
     var onPlayerKey: ((PlayerKey) -> Void)?
