@@ -183,6 +183,8 @@ class Engine:
         self._g2ps: dict[bool, pronounce.G2P] = {}
         # The app keeps the user's pronunciation list next to the models folder.
         self.lexicon = pronounce.Lexicon(os.path.join(os.path.dirname(MODEL_DIR), "pronunciations.json"))
+        self.packs = {name: pronounce.Pack(os.path.join(os.path.dirname(__file__), "packs", f"{name}.tsv"))
+                      for name in ("biblical",)}
 
     def _get(self):
         with self._lock:
@@ -218,14 +220,22 @@ class Engine:
     def pronunciation_key(self, text: str) -> str:
         """Everything besides the text itself that decides how `text` is spoken, for cache keys."""
         self.refresh_lexicon()
-        return f"{pronounce.VERSION}|{self.lexicon.signature(text)}"
+        pack = self.pack()
+        return f"{pronounce.VERSION}|{self.lexicon.signature(text)}|{pack.signature(text) if pack else ''}"
+
+    def pack(self, names=None) -> "pronounce.Pack | None":
+        """The word pack that is switched on (or named), loaded; None when there is none."""
+        for name in (self.lexicon.packs if names is None else names):
+            if name in self.packs:
+                return self.packs[name].load()
+        return None
 
     def phonemes(self, words: list[str], voice_id: str, lexicon=None) -> list[str]:
         """Phonemes for each whitespace-separated word (several spoken words, or "")."""
         if lexicon is None:
             self.refresh_lexicon()
             lexicon = self.lexicon
-        return pronounce.word_phonemes(words, self.g2p(voice_id), lexicon)
+        return pronounce.word_phonemes(words, self.g2p(voice_id), lexicon, self.pack(lexicon.packs))
 
     # -- synthesis -------------------------------------------------------------
 

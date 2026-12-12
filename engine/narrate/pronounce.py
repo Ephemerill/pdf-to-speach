@@ -1,15 +1,17 @@
 """Pronunciation: turning the words of a chunk into the phonemes Kokoro speaks.
 
-Three layers, applied word by word so every phoneme can be traced back to the text word it came from
+Four layers, applied word by word so every phoneme can be traced back to the text word it came from
 (the read-along highlights rely on that):
 
 1. The user's pronunciation list (`Lexicon`): "YHWH" sounds like "YAH-way". Entries are respellings
    (syllables split by hyphens, the stressed one in CAPITALS), plain English sound-alikes ("Yahweh"),
    or raw phonemes between slashes ("/jˈɑwA/").
-2. Scholarly shorthand (`normalize`): "pp. 12–15" → "pages 12 to 15", "Henry VIII" → "Henry the
+2. Word packs (`Pack`), switched on by the user: "Biblical & theology" says thousands of names and
+   terms (packs/biblical.tsv). The user's own list always wins over a pack.
+3. Scholarly shorthand (`normalize`): "pp. 12–15" → "pages 12 to 15", "Henry VIII" → "Henry the
    Eighth", "Deut 20:16–18" → "Deuteronomy 20, verses 16 to 18", "e.g." → "for example", and
    transliterations ("ḥerem", "ʾĕlōhîm") stripped of the marks English can't read.
-3. Grapheme-to-phoneme (`G2P`): misaki, the converter Kokoro was trained on — a big pronunciation
+4. Grapheme-to-phoneme (`G2P`): misaki, the converter Kokoro was trained on — a big pronunciation
    dictionary, part-of-speech tagging for words like "read" and "lead", espeak-ng for words it
    doesn't know. When misaki can't be loaded, espeak-ng alone, as before.
 """
@@ -23,7 +25,7 @@ import threading
 import unicodedata
 
 # Bump when normalize / respell / the G2P change what is spoken, so cached audio is made again.
-VERSION = "misaki-1"
+VERSION = "misaki-2"
 
 # ------------------------------------------------------------------ user list
 
@@ -36,6 +38,7 @@ class Lexicon:
         self._mtime = None
         self._lock = threading.Lock()
         self.entries: list[dict] = []
+        self.packs: set[str] = set()                    # word packs switched on in the same file
         # first word (folded) -> [(words tuple, phonemes, entry signature)], longest phrases first
         self._index: dict[str, list[tuple[tuple[str, ...], str, str]]] = {}
 
@@ -48,14 +51,15 @@ class Lexicon:
             if mtime == self._mtime:
                 return
             self._mtime = mtime
-            entries = []
+            data = {}
             if mtime is not None:
                 try:
                     with open(self.path, encoding="utf-8") as f:
-                        entries = json.load(f).get("entries", [])
+                        data = json.load(f)
                 except (OSError, ValueError):
-                    entries = []
-            self.set_entries(entries, g2p)
+                    data = {}
+            self.packs = set(data.get("packs", []))
+            self.set_entries(data.get("entries", []), g2p)
 
     def set_entries(self, entries: list[dict], g2p: "G2P") -> None:
         self.entries = [e for e in entries if str(e.get("word", "")).strip() and str(e.get("sounds_like", "")).strip()]
@@ -66,43 +70,139 @@ class Lexicon:
             if not words or not ps:
                 continue
             sig = hashlib.sha1(f"{e['word']}|{e['sounds_like']}".encode()).hexdigest()[:8]
-            index.setdefault(words[0], []).append((words, ps, sig))
+            index.setdefault(words[0], []).append((words, ps, sig, words))
         for v in index.values():
             v.sort(key=lambda x: -len(x[0]))
         self._index = index
 
     def match(self, cores: list[str], i: int) -> tuple[int, str, str] | None:
-        """(number of words matched, phonemes, signature) for a list entry starting at word i.
+        """(number of words matched, phonemes, signature) for an entry starting at word i.
         A possessive or plural ending on the last word ("YHWH's", "Canaanites") is added on."""
-        first = fold(cores[i])
-        keys = [(first, "")] + [(b, suf) for b, suf in _suffix_forms(first)]
+        first = self._key(cores[i])
+        keys = [(first, "")] + _suffix_forms(first)
         for key, suffix in keys:
-            for words, ps, sig in self._index.get(key, ()):
+            for words, ps, sig, written in self._ranked(self._index.get(key, ()), cores, i):
                 n = len(words)
-                if n == 1:
-                    return 1, ps + _suffix_phonemes(ps, suffix), sig
-                if suffix or i + n > len(cores):
+                if i + n > len(cores) or (n > 1 and suffix) or not self._accepts(written, cores[i:i + n]):
                     continue
-                got = [fold(c) for c in cores[i:i + n]]
+                if n == 1:
+                    if suffix and not self._takes(written[-1], suffix):
+                        continue
+                    return 1, _add_ending(ps, suffix), sig
+                got = [self._key(c) for c in cores[i:i + n]]
                 if got[:-1] != list(words[:-1]):
                     continue
                 if got[-1] == words[-1]:
                     return n, ps, sig
                 for b, suf in _suffix_forms(got[-1]):
-                    if b == words[-1]:
-                        return n, ps + _suffix_phonemes(ps, suf), sig
+                    if b == words[-1] and self._takes(written[-1], suf):
+                        return n, _add_ending(ps, suf), sig
         return None
+
+    # How words are compared; a word pack is stricter.
+    def _key(self, word: str) -> str:
+        return fold(word)
+
+    def _takes(self, written: str, suffix: str) -> bool:
+        return True
+
+    def _accepts(self, written: tuple[str, ...], cores: list[str]) -> bool:
+        return True
+
+    def _ranked(self, candidates, cores: list[str], i: int):
+        return candidates
 
     def signature(self, text: str) -> str:
         """What in the list could change how `text` is spoken: the entries whose first word appears in it."""
         low = fold(text)
-        sigs = sorted(sig for key, cands in self._index.items() if key in low for _, _, sig in cands)
+        sigs = sorted(sig for key, cands in self._index.items() if key in low for _, _, sig, _ in cands)
         return ",".join(sigs)
+
+
+class Pack(Lexicon):
+    """A word pack shipped with the app: "word<TAB>respelling" lines in the strict notation of
+    `pack_phonemes`. A respelling of "=" lists a word the voice already says properly (it is read the
+    normal way, and no foreign term spelled like it can take its place). Loaded on first use. A capitalized entry ("Job") only matches a capitalized
+    word, so it never catches the ordinary one ("job")."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(None)
+        self.source = path
+        self._loaded = False
+
+    def load(self) -> "Pack":
+        with self._lock:
+            if self._loaded:
+                return self
+            index: dict[str, list] = {}
+            try:
+                with open(self.source, encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                lines = []
+            for line in lines:
+                word, _, say = line.partition("\t")
+                written = tuple(word.split())
+                ps = pack_phonemes(say) if say and not line.startswith("#") else None
+                if not written or ps is None or len(ps.split()) != len(written):
+                    continue
+                words = tuple(self._key(w) for w in written)
+                sig = hashlib.sha1(line.encode()).hexdigest()[:8]
+                index.setdefault(words[0], []).append((words, ps, sig, written))
+            for v in index.values():                       # longest first, names before common words
+                v.sort(key=lambda x: (-len(x[0]), x[3] == tuple(w.lower() for w in x[3])))
+            self._index = index
+            self._loaded = True
+        return self
+
+    def _key(self, word: str) -> str:
+        return fold(_strip_marks(word))
+
+    def _takes(self, written: str, suffix: str) -> bool:
+        # Not lowercase terms either: their plural spellings can be English words ("arche" → "arches").
+        if suffix in ("'s", "s'", "'"):
+            return True
+        # Peoples and parties ("Amorite", "Nestorian", "Pharisee"), not "Pilate" + s = "Pilates".
+        return written[:1].isupper() and written.lower().endswith(("ite", "ian", "ean", "ist", "see", "cee"))
+
+    def _ranked(self, candidates, cores: list[str], i: int):
+        if len(candidates) < 2:
+            return candidates
+        # Longest first, then the row spelled exactly like the text ("agapē" over "agape").
+        return sorted(candidates, key=lambda x: (-len(x[0]), tuple(cores[i:i + len(x[0])]) != x[3]))
+
+    def _accepts(self, written: tuple[str, ...], cores: list[str]) -> bool:
+        for w, c in zip(written, cores):
+            if _strip_marks(w) != w and _strip_marks(c) == c:   # "ʾādām" mustn't answer to "Adam"
+                return False
+            if len(w) > 1 and w.isupper():                     # "LXX": only written like that
+                if not c.startswith(w):
+                    return False
+            else:
+                head = next((ch for ch in w if ch.isalpha()), "")
+                got = next((ch for ch in _strip_marks(c) if ch.isalpha()), "")
+                if head.isupper() and not got.isupper():
+                    return False
+        return True
+
+    def signature(self, text: str) -> str:
+        """Empty unless the pack changes how `text` is read (its words, footnote and verse numbers,
+        chapter starts); then a digest of the changed reading, for cache keys."""
+        pieces = _pieces(text.split())[0]
+        with_pack = normalize(pieces, None, self)
+        if with_pack == normalize(pieces, None, None):
+            return ""
+        return hashlib.sha1(repr(with_pack).encode()).hexdigest()[:10]
 
 
 def fold(s: str) -> str:
     """Case- and apostrophe-insensitive form used for matching list entries."""
     return s.casefold().replace("’", "'").replace("ʼ", "'")
+
+
+def _add_ending(ps: str, suffix: str) -> str:
+    """`ps` with the sound of a plural/possessive ending (not after a word the entry leaves alone)."""
+    return ps if ps.endswith(KEEP) else ps + _suffix_phonemes(ps, suffix)
 
 
 def _suffix_forms(w: str) -> list[tuple[str, str]]:
@@ -194,6 +294,9 @@ def _syllable(syl: str, stressed: bool) -> str:
     return "".join(out)
 
 
+_BARE_VOWEL_END = re.compile(r"(?:^|[^aeiouy])[aeiou]$|[^e]ye$")
+
+
 def respell(sounds_like: str, g2p: "G2P | None" = None) -> str:
     """Phonemes for what the user typed in "sounds like".
 
@@ -205,6 +308,12 @@ def respell(sounds_like: str, g2p: "G2P | None" = None) -> str:
         return ""
     if s.startswith("/") or s.startswith("["):
         return ipa_to_misaki(s.strip("/[] "))
+    # The word packs' notation (what "Change Pronunciation…" fills in) converts exactly, as long as no
+    # syllable ends in a bare vowel ("YO", "nye"), where the looser reading below differs.
+    syllables = re.split(r"[\s-]+", s)
+    if (any(x.isupper() for x in syllables) and not any(_BARE_VOWEL_END.search(x.lower()) for x in syllables)
+            and (exact := pack_phonemes(s))):
+        return exact
     if "-" not in s and g2p is not None:
         return " ".join(p for p in (g2p.phonemize_word(w) for w in s.split()) if p)
     words = []
@@ -240,6 +349,70 @@ def misaki_to_ipa(ps: str) -> str:
     for a, b in (("A", "eɪ"), ("I", "aɪ"), ("O", "oʊ"), ("W", "aʊ"), ("Y", "ɔɪ"), ("Q", "əʊ"), ("ᵊ", "ə")):
         ps = ps.replace(a, b)
     return ps
+
+
+# ------------------------------------------------------------------ word-pack notation
+
+# Word packs use a stricter respelling than the user's list, with no guessing: one vowel per syllable,
+# every syllable from this closed key, CAPITALS for the stressed one ("kuh-PUR-nee-uhm"), a leading
+# comma for a secondary stress (",neb-yoo-kuhd-NEZ-er").
+_PACK_VOWELS = [("air", "ɛɹ"), ("eer", "ɪɹ"), ("igh", "I"), ("eye", "I"), ("ah", "ɑ"), ("aw", "ɔ"),
+                ("ay", "A"), ("ar", "ɑɹ"), ("eh", "ɛ"), ("ee", "i"), ("er", "ɜɹ"), ("ur", "ɜɹ"),
+                ("ih", "ɪ"), ("oh", "O"), ("oo", "u"), ("or", "ɔɹ"), ("ow", "W"), ("oy", "Y"),
+                ("uh", "ʌ"), ("uu", "ʊ"), ("a", "æ"), ("e", "ɛ"), ("i", "ɪ"), ("o", "ɑ"), ("u", "ʌ")]
+_PACK_CONSONANTS = [("tch", "ʧ"), ("ch", "ʧ"), ("sh", "ʃ"), ("zh", "ʒ"), ("th", "θ"), ("dh", "ð"),
+                    ("ng", "ŋ"), ("kh", "x"), ("ph", "f")] + [(c, c) for c in "bdfhklmnprstvwz"] + [
+                    ("g", "ɡ"), ("j", "ʤ"), ("y", "j")]
+KEEP = "="              # a word of a pack phrase that is read the normal way ("= = NOON" for "son of Nun")
+
+
+def _pack_syllable(syl: str, stressed: bool) -> str | None:
+    """Phonemes for one syllable of the pack notation, or None if it isn't valid notation."""
+    s, i, out, vowels = syl.lower(), 0, [], 0
+    while i < len(s):
+        for g, p in _PACK_VOWELS:
+            if s.startswith(g, i):
+                if not stressed and p in ("ʌ", "ɜɹ"):
+                    p = "ə" if p == "ʌ" else "əɹ"
+                vowels += 1
+                break
+        else:
+            for g, p in _PACK_CONSONANTS:
+                if s.startswith(g, i):
+                    break
+            else:
+                return None
+        if not out or out[-1] != p:                     # "arr", "nn" are one sound
+            out.append(p)
+        i += len(g)
+    return "".join(out) if vowels == 1 else None
+
+
+def pack_phonemes(say: str) -> str | None:
+    """Phonemes for a pack entry's respelling, one space-separated group per word of the entry
+    (KEEP stays as it is). None if the respelling isn't valid notation."""
+    words = []
+    for word in say.split():
+        if word == KEEP:
+            words.append(KEEP)
+            continue
+        syls = word.split("-")
+        parts, stresses = [], 0
+        for syl in syls:
+            secondary = syl.startswith(",")
+            syl = syl.lstrip(",")
+            stressed = syl.isupper()
+            if not syl or not (stressed or syl.islower()):
+                return None
+            ps = _pack_syllable(syl, stressed or secondary)
+            if ps is None:
+                return None
+            stresses += stressed
+            parts.append(("ˈ" if stressed else "ˌ" if secondary else "") + ps)
+        if len(syls) > 1 and not stresses:
+            return None
+        words.append("".join(parts))
+    return " ".join(words) or None
 
 
 # ------------------------------------------------------------------ scholarly shorthand
@@ -308,6 +481,21 @@ _COUNTED = {"chapter", "chapters", "part", "parts", "book", "books", "volume", "
             "dynasty", "council", "vatican", "scene", "page", "pages", "p.", "pp.", "no.", "number"}
 _NOT_REGNAL = {"I", "C", "D", "L", "M", "MD", "DC", "CD", "MC", "DL", "LI", "MI", "MIX", "DI", "CV", "CIV"}
 _NUM = re.compile(r"^\d[\d,]*$")
+_SENTENCE_END = re.compile(r"[.!?…][\"”’')\]]*$")
+# "Job" is the man; "Job growth" and "a new job" aren't.
+_WORK_AFTER = {"growth", "security", "market", "creation", "seekers", "seeker", "satisfaction", "description",
+               "title", "search", "opportunities", "losses", "loss", "cuts", "training", "applications",
+               "application", "offer", "offers", "interview", "performance", "openings", "listings", "posting",
+               "postings", "done", "hunting", "status", "stress", "fair", "board", "site", "placement"}
+_WORK_BEFORE = {"a", "your", "my", "every", "new", "good", "great", "no"}
+_NOTE_MARK = re.compile(r"\[\d{1,3}\]")            # "expanse[1]": a footnote marker, not read
+_CHAPTER_START = re.compile(r"^(\d{1,3}):1$")       # how a Bible prints a new chapter: "2:1 Thus…"
+# "7then", "45until": a verse number run into the word that opens the verse. Only such opening words
+# count, so "300BCE", "1Sam", "24hour" and "5GHz" keep their numbers.
+_VERSE_GLUED = re.compile(
+    r"^\d{1,3}(?=[“\"‘']?(?i:and|the|then|but|for|now|when|so|if|he|she|they|it|as|who|until|because|therefore|"
+    r"behold|thus|also|you|your|we|his|her|their|this|these|that|those|what|how|let|do|not|all|after|before|with|"
+    r"from|yet|moreover|again|there|here|are|was|were)\b)")
 _RANGE = re.compile(r"^(\d[\d,]*)[–—-](\d[\d,]*)$")
 _REF = re.compile(r"^(\d+)[:.](\d+)([a-c]?)(?:[–—-](?:(\d+)[:.])?(\d+)[a-c]?)?$")
 _REF_LOOSE = re.compile(r"^(\d+):(\d+)")
@@ -363,10 +551,11 @@ def _strip_marks(core: str) -> str:
     return unicodedata.normalize("NFC", core)
 
 
-def normalize(words: list[str], lexicon: Lexicon | None = None) -> list[tuple[str, str | None]]:
+def normalize(words: list[str], lexicon: Lexicon | None = None,
+              pack: Pack | None = None) -> list[tuple[str, str | None]]:
     """One (spoken text, phonemes or None) per text word. Phonemes are set for words the user's list
-    covers (the first word of a phrase gets them all, the rest get ""). Spoken text may be several
-    words ("for example") or empty."""
+    or a word pack covers. Spoken text may be several words ("for example") or empty."""
+    words = [_clean(w, pack is not None) for w in words]
     n = len(words)
     split = [split_word(w) for w in words]
     cores = [c for _, c, _ in split]
@@ -378,17 +567,39 @@ def normalize(words: list[str], lexicon: Lexicon | None = None) -> list[tuple[st
         nxt = cores[i + 1] if i + 1 < n else ""
         prev = cores[i - 1] if i > 0 else ""
         hit = lexicon.match(cores, i) if (lexicon is not None and core) else None
+        if hit is None and pack is not None and core:
+            hit = pack.match(cores, i)
+            if hit and hit[0] > 1 and lexicon is not None and any(lexicon.match(cores, j)
+                                                                 for j in range(i + 1, i + hit[0]) if cores[j]):
+                hit = pack.match(cores[:i + 1], i)               # just this word, not the phrase
+            if hit and (set(hit[1].split()) == {KEEP}
+                        or (core == "Job" and (fold(nxt) in _WORK_AFTER or fold(prev) in _WORK_BEFORE))):
+                hit = None
         matched_ref = False
         if hit:
             k, ps, _ = hit
-            out[i] = (words[i], ps)
-            for j in range(i + 1, i + k):
-                out[j] = (words[j], "")
+            parts = ps.split()
+            if len(parts) == k:                                  # one sound per word, for the highlight
+                for j, part in enumerate(parts):
+                    spoken = words[i + j]
+                    if part == KEEP:                             # read as usual, marks and all
+                        spoken = _strip_marks(spoken)
+                    out[i + j] = (spoken, None if part == KEEP else part)
+            else:
+                out[i] = (words[i], ps)
+                for j in range(i + 1, i + k):
+                    out[j] = (words[j], "")
             in_ref = False
             i += k
             continue
         low = core.casefold()
         spoken = None
+        if (pack is not None and (m := _CHAPTER_START.match(core)) and nxt[:1].isupper()
+                and (i == 0 or (_SENTENCE_END.search(words[i - 1]) and fold(prev).rstrip(".") not in _BOOKS))):
+            out[i] = (f"Chapter {m.group(1)}.", None)
+            in_ref = False
+            i += 1
+            continue
         ref_ok = in_ref or (fold(prev).rstrip(".") in _BOOKS)
         if core in _WORD_FIXES or low in _WORD_FIXES:
             spoken = _WORD_FIXES.get(core) or _WORD_FIXES[low]
@@ -450,6 +661,8 @@ def normalize(words: list[str], lexicon: Lexicon | None = None) -> list[tuple[st
 
 # ------------------------------------------------------------------ G2P
 
+_BRACKETS = str.maketrans("[]{}", "()()")
+_ALL_CAPS = re.compile(r"(?<![\w’'])[A-Z]{3,}(?!\w)")
 _PUNCT_PHONEMES = set(" ,.!?;:—…\"“”()")
 
 
@@ -496,6 +709,20 @@ class G2P:
                                           preserve_punctuation=True, with_stress=True)
             self.kind = "espeak"
 
+    def _uncapped(self, m: re.Match) -> str:
+        """An all-capitals word as an ordinary one: when the dictionary knows it that way and not as
+        written, when it names a book of the Bible, or when it is too long to be initials. "NASA",
+        "ESV" and "JSOT" stay."""
+        word, lx = m.group(0), self._misaki.lexicon
+        for form in (word, word.title(), word.lower()):
+            if form in lx.golds or form in lx.silvers:
+                return form
+        name = word.title()
+        if name in _BOOKS.values() or (len(word) >= 6 and set(word) & set("AEIOUY")
+                                       and not re.search(r"[^AEIOUY]{4}", word)):      # not "LGBTQIA"
+            return name
+        return word
+
     def phonemize_word(self, word: str) -> str:
         return " ".join(p for p in self.phonemize([word]) if p).strip()
 
@@ -512,6 +739,10 @@ class G2P:
         if self.kind == "espeak":
             res = self._backend.phonemize([t if t.strip() else "" for t in texts], strip=True)
             return [r.strip() for r in res]
+        # misaki reads square brackets and braces as its own markup and drops the words around them.
+        texts = [t.translate(_BRACKETS) for t in texts]
+        # It also spells out a capitalized heading ("MATTHEW") letter by letter.
+        texts = [_ALL_CAPS.sub(self._uncapped, t) for t in texts]
         # One running text; each token is attributed to the item its characters fall in.
         starts, pos, text = [], 0, ""
         for t in texts:
@@ -536,9 +767,35 @@ class G2P:
         return [o.strip() for o in out]
 
 
-def word_phonemes(words: list[str], g2p: G2P, lexicon: Lexicon | None) -> list[str]:
+def _clean(word: str, bible: bool) -> str:
+    """The word without what's printed beside the text rather than part of it: footnote markers,
+    and (with the Bible pack on) a verse number run into the next word."""
+    word = _NOTE_MARK.sub("", word)
+    return _VERSE_GLUED.sub("", word) if bible else word
+
+
+def _pieces(words: list[str]) -> tuple[list[str], list[int]]:
+    """Words joined by a long dash ("Moses—and", as Bibles print them) taken apart so each can be
+    looked up, with the index of the text word each piece came from."""
+    pieces, owner = [], []
+    for k, w in enumerate(words):
+        for part in re.split(r"(?<=\D—)(?=[^\W\d_])|(?<=\D--)(?=[^\W\d_])", w):
+            pieces.append(part)
+            owner.append(k)
+    return pieces, owner
+
+
+def word_phonemes(words: list[str], g2p: G2P, lexicon: Lexicon | None, pack: Pack | None = None) -> list[str]:
     """Phonemes for each whitespace-separated word of a chunk (possibly several spoken words, or "")."""
-    norm = normalize(words, lexicon)
+    pieces, owner = _pieces(words)
+    out: list[list[str]] = [[] for _ in words]
+    for k, ps in zip(owner, _piece_phonemes(pieces, g2p, lexicon, pack)):
+        out[k].append(ps)
+    return [" ".join(p for p in parts if p) for parts in out]
+
+
+def _piece_phonemes(words: list[str], g2p: G2P, lexicon: Lexicon | None, pack: Pack | None) -> list[str]:
+    norm = normalize(words, lexicon, pack)
     todo = [k for k, (_, ps) in enumerate(norm) if ps is None]
     spoken = g2p.phonemize([norm[k][0] for k in todo])
     out = [ps or "" for _, ps in norm]
@@ -547,7 +804,7 @@ def word_phonemes(words: list[str], g2p: G2P, lexicon: Lexicon | None) -> list[s
     # A list entry's phonemes carry no punctuation; keep the pause the text asked for.
     for k, (_, ps) in enumerate(norm):
         if ps is not None:
-            trail = split_word(words[k])[2]
+            trail = split_word(_clean(words[k], pack is not None))[2]
             marks = "".join(c for c in trail if c in ",.!?;:")
             out[k] = ps + marks
     return out

@@ -184,13 +184,14 @@ class Engine:
 
     def op_say(self, req):
         """Speak `text` (a pronunciation-list preview). `entries`, when given, is the list to use instead
-        of the saved one, so an entry can be heard before it's saved. Returns the WAV path and the
-        phonemes spoken, in IPA."""
+        of the saved one, so an entry can be heard before it's saved; `packs` then says which word packs
+        apply. Returns the WAV path and the phonemes spoken, in IPA."""
         voice = req.get("voice") or "am_fenrir"
         lexicon = None
         if req.get("entries") is not None:
             lexicon = pronounce.Lexicon(None)
             lexicon.set_entries(req["entries"], self.tts.g2p(voice))
+            lexicon.packs = set(req.get("packs", []))
         text = " ".join(str(req["text"]).split())
         audio = self.tts.synth(text, voice, float(req.get("speed", 1.0)), lexicon)
         with open(req["out"], "wb") as f:

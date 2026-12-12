@@ -15,6 +15,55 @@ final class Pronunciations {
         var soundsLike: String
     }
 
+    /// A word of a pack that ships with the engine, with its respelling.
+    struct PackEntry: Identifiable, Hashable {
+        let word: String
+        let say: String
+        var id: String { word }
+        /// The respelling as shown: "=" (a word of a phrase read normally) written out, and without
+        /// the commas that mark secondary stress.
+        var shown: String {
+            if say == "=" { return "The voice’s own reading" }
+            let words = word.split(separator: " "), says = say.split(separator: " ")
+            guard words.count == says.count else { return say }
+            return zip(words, says).map { $1 == "=" ? String($0) : $1.replacingOccurrences(of: ",", with: "") }
+                .joined(separator: " ")
+        }
+        /// The respelling to start from in My Words; none for a phrase that only changes one word.
+        var editable: String { say.contains("=") ? "" : say }
+    }
+
+    /// The biblical and theological pack (engine/narrate/packs/biblical.tsv), read once.
+    static let biblePack: [PackEntry] = {
+        let file = AppModel.engineScriptURL.deletingLastPathComponent().appendingPathComponent("narrate/packs/biblical.tsv")
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap { line -> PackEntry? in
+            let f = line.split(separator: "\t")
+            guard f.count == 2, !line.hasPrefix("#") else { return nil }
+            return PackEntry(word: String(f[0]), say: String(f[1]))
+        }
+        .sorted { $0.word.localizedCaseInsensitiveCompare($1.word) == .orderedAscending }
+    }()
+
+    /// The pack's row for `word`: spelled exactly like it if there is one, else whatever its capitals.
+    static func packEntry(_ word: String) -> PackEntry? {
+        biblePack.first { $0.word == word }
+            ?? biblePack.first { $0.word.caseInsensitiveCompare(word) == .orderedSame }
+    }
+
+    static let bibleCounts: (pack: Int, voice: Int) = {
+        let voice = biblePack.count { $0.say == "=" }
+        return (biblePack.count - voice, voice)
+    }()
+
+    /// Whether the engine says the biblical pack's words the pack's way. The user's own list still wins.
+    private(set) var bibleEnabled = false
+    func useBiblePack(_ on: Bool) {
+        bibleEnabled = on
+        save()
+    }
+    var packs: [String] { bibleEnabled ? ["biblical"] : [] }
+
     private(set) var entries: [Entry] = []
     /// IPA the engine reported for an entry, keyed by "word|sounds like", shown once it's been heard.
     var phonetic: [String: String] = [:]
@@ -37,6 +86,7 @@ final class Pronunciations {
         guard let data = try? Data(contentsOf: file),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = obj["entries"] as? [[String: Any]] else { return }
+        bibleEnabled = (obj["packs"] as? [String])?.contains("biblical") ?? false
         entries = list.compactMap { e in
             guard let w = e["word"] as? String, let s = e["sounds_like"] as? String else { return nil }
             return Entry(word: w, soundsLike: s)
@@ -44,7 +94,8 @@ final class Pronunciations {
     }
 
     private func save() {
-        let obj: [String: Any] = ["entries": entries.map { ["word": $0.word, "sounds_like": $0.soundsLike] }]
+        let obj: [String: Any] = ["entries": entries.map { ["word": $0.word, "sounds_like": $0.soundsLike] },
+                                  "packs": packs]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else { return }
         try? data.write(to: file, options: .atomic)
     }
@@ -93,7 +144,8 @@ final class Pronunciations {
 extension AppModel {
     /// Speaks `word` the way the pronunciation list (or `entries`, for an unsaved edit) says, in the
     /// current voice. Previews run beside a generation, so a word can be tried while a book is made.
-    func previewPronunciation(word: String, soundsLike: String, entries: [[String: String]], id: String) async {
+    func previewPronunciation(word: String, soundsLike: String, entries: [[String: String]],
+                              packs: [String]? = nil, id: String) async {
         if samplePlayer.playingID == id { samplePlayer.stop(); return }
         guard status.isReady else {
             showToast(status == .downloading ? "The voices are still downloading." : "The voices are still loading.", isError: true)
@@ -106,7 +158,8 @@ extension AppModel {
         defer { if loadingSampleID == id { loadingSampleID = nil } }
         do {
             let r = try await engine.call("say", ["text": word, "voice": voiceID, "speed": speed,
-                                                  "out": out.path, "entries": entries])
+                                                  "out": out.path, "entries": entries,
+                                                  "packs": packs ?? Pronunciations.shared.packs])
             if let ipa = r["phonemes"] as? String {
                 Pronunciations.shared.phonetic[Pronunciations.key(word, soundsLike)] = ipa
             }
@@ -135,25 +188,23 @@ struct PronunciationsWindow: View {
     @State private var query = ""
     @FocusState private var focus: Field?
     private enum Field { case word, soundsLike }
+    @State private var tab = Tab.mine
+    private enum Tab { case mine, bible }
+    @State private var packQuery = ""
 
     private static let draftID = "pron:draft"
 
     var body: some View {
         VStack(spacing: 0) {
-            editor
-            Divider()
-            Group {
-                if store.entries.isEmpty {
-                    emptyState
-                } else if shown.isEmpty {
-                    Text("No words match “\(query)”.").font(.callout).foregroundStyle(.secondary)
-                } else {
-                    list
-                }
+            Picker("Words", selection: $tab) {
+                Text("My Words").tag(Tab.mine)
+                Text("Biblical Pack").tag(Tab.bible)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            footer
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .padding(.top, 12)
+            if tab == .mine { myWords } else { biblePack }
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 460, idealHeight: 560)
         .overlay(alignment: .bottom) { ToastView(toast: model.toast).padding(.bottom, 56) }
@@ -163,6 +214,85 @@ struct PronunciationsWindow: View {
         .onChange(of: selection) { _, ids in
             if ids.count == 1, let e = store.entries.first(where: { $0.id == ids.first }) { beginEditing(e) }
         }
+    }
+
+    @ViewBuilder private var myWords: some View {
+        editor
+        Divider()
+        Group {
+            if store.entries.isEmpty {
+                emptyState
+            } else if shown.isEmpty {
+                Text("No words match “\(query)”.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                list
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Divider()
+        footer
+    }
+
+    // MARK: - Biblical pack
+
+    private var packShown: [Pronunciations.PackEntry] {
+        let q = packQuery.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return Pronunciations.biblePack }
+        return Pronunciations.biblePack.filter { $0.word.localizedStandardContains(q) }
+    }
+
+    @ViewBuilder private var biblePack: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(get: { store.bibleEnabled }, set: { store.useBiblePack($0) })) {
+                Text("Use the biblical pronunciation pack").font(.headline)
+            }
+            .toggleStyle(.switch)
+            Text("Bible, theology and church-history words: \(Pronunciations.bibleCounts.pack.formatted()) pronounced by the pack, \(Pronunciations.bibleCounts.voice.formatted()) the voice already says right. Your own words still come first.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Search the pack", text: $packQuery, prompt: Text("Search the pack"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        Divider()
+        Group {
+            if packShown.isEmpty {
+                Text("The pack has nothing matching “\(packQuery)”.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                List(packShown) { e in
+                    PackRow(entry: e, phonetic: store.phonetic[Pronunciations.key(e.word, e.say)],
+                            changed: store.entry(matching: e.word) != nil) { preview(e) }
+                        .contextMenu {
+                            Button("Play") { preview(e) }
+                            Button("Change Pronunciation…") { change(e) }
+                        }
+                }
+                .listStyle(.inset)
+                .alternatingRowBackgrounds(.disabled)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Divider()
+        Text("Plays in \(Voice.named(model.voiceID).name)’s voice. To change one, right-click it.")
+            .font(.caption).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    private func preview(_ e: Pronunciations.PackEntry) {
+        let heard = store.entry(matching: e.word) == nil ? e.say : ""
+        Task {
+            await model.previewPronunciation(word: e.word, soundsLike: heard, entries: store.engineEntries(),
+                                             packs: ["biblical"], id: "pack:\(e.word)")
+        }
+    }
+
+    /// Takes a pack word into My Words, filled in, to be said differently.
+    private func change(_ e: Pronunciations.PackEntry) {
+        tab = .mine
+        fill(e.word, from: e)
     }
 
     // MARK: - Editor
@@ -292,13 +422,19 @@ struct PronunciationsWindow: View {
     private func takeDraft() {
         guard let w = store.draftWord else { return }
         store.draftWord = nil
+        tab = .mine
+        fill(w, from: Pronunciations.packEntry(w))
+    }
+
+    /// Puts `w` in the fields: the user's entry for it, or else a start from the pack's respelling.
+    private func fill(_ w: String, from packEntry: Pronunciations.PackEntry?) {
         selection = []
         if let e = store.entry(matching: w) {
             beginEditing(e)
         } else {
             editing = nil
             word = w
-            soundsLike = ""
+            soundsLike = packEntry?.editable ?? ""
         }
         focus = .soundsLike
     }
@@ -370,6 +506,37 @@ private struct PronunciationRow: View {
             }
             Spacer(minLength: 8)
             PlayButton(id: "pron:\(entry.id)", help: "Hear “\(entry.word)”", action: play)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct PackRow: View {
+    let entry: Pronunciations.PackEntry
+    let phonetic: String?
+    /// The user's own list says this word differently, and that's what is read.
+    let changed: Bool
+    let play: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.word).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    .accessibilityLabel("\(entry.word), sounds like \(entry.shown)")
+                HStack(spacing: 6) {
+                    Text(entry.shown).foregroundStyle(.secondary)
+                    if let phonetic {
+                        Text("/\(phonetic)/").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                    }
+                    if changed {
+                        Text("Changed in My Words").foregroundStyle(.tint)
+                    }
+                }
+                .font(.caption).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            PlayButton(id: "pack:\(entry.word)", help: "Hear “\(entry.word)”", action: play)
         }
         .padding(.vertical, 3)
         .contentShape(Rectangle())

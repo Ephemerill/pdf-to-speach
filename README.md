@@ -114,6 +114,11 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
 8. Updates come through [Sparkle](https://sparkle-project.org): Narrate checks the appcast once a
    day (toggle under *Options*) and offers the update with its release notes; *Fenrir ▸ Check for
    Updates…* checks right away.
+9. **Pronunciation.** Scholarly shorthand is read in full ("pp. 12–15", "Deut 20:16–18",
+   "Henry VIII"). For a word the voice gets wrong, open *Edit ▸ Pronunciations…* (⇧⌘R) or right-click
+   it in the reader and type how it sounds ("YAH-way"). The **Biblical Pack** tab of the same window
+   has a switch for about 18,000 Bible, theology and church-history pronunciations; your own words still win.
+   With the pack on, a printed chapter start ("2:1") is read as "Chapter 2".
 
 ## Layout
 
