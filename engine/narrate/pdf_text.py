@@ -4,9 +4,10 @@
 back here) plus an outline — the PDF's own bookmarks when it has them, otherwise headings found by
 looking at font sizes and "Chapter N"-style lines — so whole chapters can be picked by name.
 
-Every block is also classified — body text, page number, running header/footer, or footnote — and
-footnote reference marks (the little raised "12" after a word) are found inside body lines, so the
-app can offer both a clean reading (the default) and a literal one without coming back here.
+Every block is also classified — body text, page number, running header/footer, footnote or
+endnote — and note reference marks (the little raised "12" after a word) are found inside body
+lines, so the app can offer both a clean reading (the default) and a literal one without coming
+back here.
 """
 from __future__ import annotations
 
@@ -375,6 +376,7 @@ def _heading_outline(doc: fitz.Document, progress: Callable[[str], None] | None 
 #                 mark ("12 See…", "* Equal contribution", a raised "3"), or anything under the short
 #                 rule LaTeX/Word draw above notes. Once a document's note size is known, unmarked runs
 #                 of that size at the foot (a note continued from the previous page) count too.
+#   endnote       the numbered notes at the end of a chapter or book (see `_endnotes`)
 #
 # Inside body lines, note marks are small raised digits/symbols right after a word or punctuation
 # ("traders¹²,"); they're dropped from the clean text. A raised digit after a digit or a lone letter is
@@ -398,6 +400,7 @@ class _Block:
     kind: str = "body"
     x0: float = 0.0
     x1: float = 0.0
+    marks: list[int] = field(default_factory=list)   # numbers of the note marks dropped from its text
 
 
 def _span_join(parts: list[tuple[str, tuple]]) -> str:
@@ -445,6 +448,7 @@ def _read_blocks(d: dict, margin_numbers: bool = False) -> list[_Block]:
         size_chars: Counter = Counter()
         rotated = 0
         marked = False
+        marks: list[int] = []
         skip = _margin_lines(b) if margin_numbers else set()
         for li, line in enumerate(b.get("lines", [])):
             spans = [s for s in line.get("spans", []) if s.get("text")]
@@ -475,6 +479,8 @@ def _read_blocks(d: dict, margin_numbers: bool = False) -> list[_Block]:
                     last = prev.split()[-1] if prev else ""
                     after_word = bool(last) and (last[-1] in ".,;:!?)\"'’”]" or (last[-1].isalpha() and len(last) >= 2))
                     if after_word or not prev:
+                        if prev and t.strip().isdigit():
+                            marks.append(int(t))
                         continue                           # drop it from the clean text
                 clean.append((t, s["bbox"]))
                 size_chars[round(s["size"] * 2) / 2] += len(t.strip())
@@ -490,7 +496,8 @@ def _read_blocks(d: dict, margin_numbers: bool = False) -> list[_Block]:
         x0, y0, x1, y1 = b["bbox"]
         blocks.append(_Block(text=clean, full=full, size=size, top=y0, bottom=y1,
                              rotated=rotated == len(full_lines),
-                             marked=marked or bool(_NOTE_START.match(clean if skip else full)), x0=x0, x1=x1))
+                             marked=marked or bool(_NOTE_START.match(clean if skip else full)), x0=x0, x1=x1,
+                             marks=marks))
     return blocks
 
 
@@ -644,6 +651,87 @@ def _classify(pages: list[list[_Block]], rules: list[float | None], heights: lis
             for b in foot_run(page):
                 if b.top > h * 0.45 and abs(b.size - note) <= 0.5:
                     b.kind = "footnote"
+
+    _endnotes(pages, small)
+
+
+# Endnotes: the numbered list a book prints at the end of each chapter (or in a "Notes" section at
+# the back) instead of at the foot of each page. It can fill whole pages, so the foot-of-page test
+# above only ever catches its last few entries. A list counts as notes when it numbers from 1 up
+# (2, 3, … with at most a couple missing), is set smaller than the body text or comes under a
+# "Notes" heading, the text before it has note marks, and it ends a page: what follows is a new
+# chapter on a new page, never more of the same page's body text. A numbered list inside a chapter
+# (a small-print quotation, a list of points) is followed by body text on the same page and stays.
+# Unnumbered blocks of the same size between entries are entries running on; the label above each
+# chapter's notes in a back-of-book section ("Chapter 3", then 1, 2, …) is part of it too.
+
+_NOTE_NUMBER = re.compile(r"^\s*[(\[]?(\d{1,3})(?!\d)[.)\]]?\s*\S")
+_NOTES_HEADING = re.compile(r"^\s*(notes|end\s*notes|footnotes|notes to (the )?(chapter|text)\b.*)\s*$", re.I)
+
+
+def _note_number(b: _Block) -> int | None:
+    m = _NOTE_NUMBER.match(b.full)
+    return int(m.group(1)) if m else None
+
+
+def _endnotes(pages: list[list[_Block]], small: float) -> None:
+    seq: list[tuple[int, _Block]] = [(pi, b) for pi, page in enumerate(pages) for b in page
+                                     if b.kind in ("body", "footnote")]
+
+    def last_on_page(j: int) -> bool:
+        """Nothing but notes follows block j on its page."""
+        pi = seq[j][0]
+        return all(seq[k][0] != pi or seq[k][1].kind == "footnote" for k in range(j + 1, min(len(seq), j + 40)))
+
+    def run(start: int, loose: bool) -> tuple[int, int]:
+        """(end, entries) of the note list whose entry 1 is seq[start]."""
+        size = seq[start][1].size
+        expect, entries, end, j = 1, 0, start, start
+        while j < len(seq):
+            b = seq[j][1]
+            n = _note_number(b)
+            same = abs(b.size - size) <= 0.6
+            if same and n is not None and expect <= n <= expect + 2:
+                expect, entries, j = n + 1, entries + 1, j + 1
+                end = j
+            elif (len(b.full) <= 80 and j + 1 < len(seq) and _note_number(seq[j + 1][1]) == 1
+                  and abs(seq[j + 1][1].size - size) <= 0.6 and entries >= 3):
+                expect, j = 1, j + 1                   # "Chapter 3" over the next chapter's notes
+            elif same and not (loose and len(b.full) <= 60 and not b.full.endswith(_SENTENCE_END)):
+                j += 1                                 # an entry running on
+                if not seq[end - 1][1].full.rstrip().endswith(_SENTENCE_END) or seq[j - 1][0] == seq[end - 1][0]:
+                    end = j
+            else:
+                break
+        return end, entries
+
+    since: list[int] = []      # the numbers of the note marks since the last list of notes, in order
+    i = 0
+    while i < len(seq):
+        b = seq[i][1]
+        heading = bool(_NOTES_HEADING.match(b.full)) and i + 1 < len(seq) and _note_number(seq[i + 1][1]) == 1
+        start = i + 1 if heading else i
+        if (heading or since) and _note_number(seq[start][1]) == 1 and (heading or seq[start][1].size <= small):
+            end, entries = run(start, loose=heading)
+            # The text before the list must point to it: its marks count up 1, 2, 3… to (nearly) the
+            # list's last number, and there aren't many more of them than notes. A list of exercises
+            # at the end of a chapter has no such marks, whatever "m²" and "x³" its text has. A short
+            # chapter's note or two must be exactly its marks.
+            climb = 0
+            for m in since:
+                if m == climb + 1:
+                    climb = m
+            if entries >= 3:
+                fits = climb >= entries * 0.8 and len(since) <= entries * 1.5 + 3
+            else:
+                fits = since == list(range(1, entries + 1))
+            if (heading or fits) and last_on_page(end - 1):
+                for _, c in seq[i:end]:
+                    c.kind = "endnote"
+                i, since = end, []
+                continue
+        since += b.marks
+        i += 1
 
 
 _ROMAN_FOLIO = re.compile(r"^\s*[ivxlcIVXLC:;.]{2,8}\s+\S|\S\s+[ivxlc]{2,8}\s*$")

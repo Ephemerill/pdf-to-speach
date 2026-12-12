@@ -31,7 +31,7 @@ import soundfile as sf
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from narrate import pdf_text, tts  # noqa: E402
+from narrate import epub_text, pdf_text, tts  # noqa: E402
 
 # The protocol owns the real stdout. Everything else (our prints, onnxruntime / phonemizer
 # chatter at the C level) is routed to stderr so it can never corrupt a JSON line.
@@ -156,12 +156,22 @@ class Engine:
         return {"ready": True}
 
     def op_extract(self, req):
+        """A PDF, or an EPUB (zipped or an unpacked folder). An EPUB is laid out into pages once and
+        the layout kept as a PDF in `cache_dir` (the reply's `pdf`), which the app shows and copies
+        pages from as it would a PDF's; its `path` stays the EPUB's."""
         rid = req["id"]
-        doc = pdf_text.extract(req["path"], req.get("first"), req.get("last"),
-                               progress=lambda label: self.progress(rid, label=label))
+        progress = lambda label: self.progress(rid, label=label)   # noqa: E731
+        extra = {"format": "pdf"}
+        if epub_text.is_epub(req["path"]):
+            cache = req.get("cache_dir") or os.path.join(os.path.expanduser("~/Library/Caches"), "Narrate", "Books")
+            r = epub_text.extract(req["path"], cache, progress=progress)
+            doc = r.document
+            extra = {"format": "epub", "pdf": r.rendition, "title": r.title}
+        else:
+            doc = pdf_text.extract(req["path"], req.get("first"), req.get("last"), progress=progress)
         return {"name": doc.name, "path": doc.path, "pages": doc.pages, "page_blocks": doc.page_blocks,
                 "page_blocks_all": doc.page_blocks_all, "scanned_pages": doc.scanned_pages,
-                "outline": [s.__dict__ for s in doc.outline], "outline_source": doc.outline_source}
+                "outline": [s.__dict__ for s in doc.outline], "outline_source": doc.outline_source, **extra}
 
     def op_sample(self, req):
         audio = self.tts.sample(req["voice"], float(req.get("speed", 1.0)))
@@ -208,7 +218,7 @@ class Engine:
             done[k] = (frames, timings)
             pending.discard(k)
             send({"id": rid, "event": "chunk", "index": k, "path": _chunk_path(chunk_dir, k),
-                  "duration": round(frames / sr, 3), "words": timings})
+                  "duration": round(frames / sr, 3), "words": timings, "cached": cached})
             # A cached run can deliver a whole book in a second; ~1% steps are plenty for the bar then.
             if not cached or len(done) % step == 0 or len(done) == n:
                 self.progress(rid, done=len(done), total=n)

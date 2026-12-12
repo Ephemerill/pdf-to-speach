@@ -1,6 +1,6 @@
 # Narrate
 
-Turn PDFs, pasted text, web articles, or papers behind a login (JSTOR, university proxies…) into
+Turn PDFs, EPUBs, pasted text, web articles, or papers behind a login (JSTOR, university proxies…) into
 audiobooks — and read along with word-by-word highlighting. A native Mac app; everything
 runs on your machine. No accounts, no API keys, nothing leaves the Mac.
 
@@ -58,18 +58,27 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
 
 ## Using it
 
-1. **PDF** — drop it on the window (or the Dock icon), or *Open PDF…*. Every page is read once,
+1. **PDF** — drop it on the window (or the Dock icon), or *Open…*. Every page is read once,
    and the file's chapters are found (from its bookmarks, or detected from headings when it has
    none). In the **Read** popover, tick the chapters you want, type page ranges (`6-13, 24-50` — as
    many as you like in one audiobook), or open **Choose in PDF…** to flip through the PDF itself: pages that won't be
    narrated are veiled, and Start Here / End Here marks a run of pages while you scroll. The word
    count, the preview and the reader only ever show what's selected.
+
+   **EPUB** works the same way (a `.epub` file, or one of Apple Books' unpacked `.epub` folders).
+   The book is laid out once as a 6×9" paperback, so it has pages to choose, a Choose Pages view
+   and Save as PDF like any PDF; that layout is cached in `~/Library/Caches/Narrate/Books` (unused
+   ones go after two weeks). The text itself comes from the book's own markup, so footnotes,
+   endnotes, note marks, captions and print page numbers are known exactly rather than guessed,
+   and each paragraph is narrated whole from the page it starts on. Chapters come from the book's
+   table of contents. Copy-protected (DRM) EPUBs, such as Apple Books purchases, can't be read and say so.
+   While an audiobook generates, the reader's subtitle shows how fast: "generating at 5.4× real time".
 2. **Text** — *Paste Text* reads what's on the clipboard (or opens a box to type into); blank lines
    separate paragraphs.
 3. **Link** — *Paste Link* reads the link on the clipboard (or drag a link in, or type one) and Narrate reads the article: the page loads in a
    hidden web view and a Reader-style extractor pulls out the body text — no menus, ads, share bars,
-   comments, footnote markers or endnotes — plus the title and author. Links straight to a PDF are
-   downloaded to `~/Downloads` and opened like any PDF. If there's no article to be had (a login
+   comments, footnote markers or endnotes — plus the title and author. Links straight to a PDF or EPUB are
+   downloaded to `~/Downloads` and opened like any other. If there's no article to be had (a login
    wall, a bot check, JSTOR's page scans), the built-in browser window opens on that page instead:
    sign in if asked (logins stick between runs), get the article on screen, then hit **Capture Page
    Text**. Capture tries, in order: page-scan images → OCR (JSTOR's viewer), the article's text,
@@ -134,6 +143,7 @@ NarrateApp/Resources/           Info.plist, icon generator
 engine/narrate_engine.py        the Python side: stdin/stdout JSON server (streams chunks, honours skip-ahead)
 engine/narrate/tts.py           Kokoro engine, chunking, word timings, encoding
 engine/narrate/pdf_text.py      PDF text extraction (per page) + cleanup + footnote/page-number detection + chapter outline
+engine/narrate/epub_text.py     EPUB: DRM check, cached PDF layout (MuPDF), text/notes from the XHTML, paragraphs → pages
 release.sh                      signed + notarized release, GitHub Release, Sparkle appcast
 legacy/                         the original pywebview version (kept for reference)
 ```

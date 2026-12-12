@@ -80,7 +80,8 @@ struct ReaderView: View {
         if let n = model.narration {
             return "\(n.voice) · \(Format.time(n.duration)) recording · \(Format.bytes(sizes.of(n))) \(n.format)"
         }
-        return "\(timeline.voice) · about \(Format.time(timeline.duration)) recording · generating…"
+        let rate = model.realtimeFactor.map { " at " + Format.realtime($0) } ?? "…"
+        return "\(timeline.voice) · about \(Format.time(timeline.duration)) recording · generating\(rate)"
     }
 
     private func handle(_ key: ReaderTextView.PlayerKey) {

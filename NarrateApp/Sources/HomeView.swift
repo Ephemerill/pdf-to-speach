@@ -85,7 +85,7 @@ private struct SourceSlot: View {
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
             VStack(spacing: 4) {
-                Text("Drop a PDF or a link here").font(.title3.weight(.semibold))
+                Text("Drop a PDF, EPUB or link here").font(.title3.weight(.semibold))
                 if model.library.items.isEmpty {
                     Text("or an audiobook Narrate made, to pick up where you left off")
                         .font(.callout).foregroundStyle(.secondary)
@@ -97,7 +97,7 @@ private struct SourceSlot: View {
                 }
             }
             HStack(spacing: 8) {
-                Button { model.chooseFile() } label: { Label("Open PDF…", systemImage: "folder") }
+                Button { model.chooseFile() } label: { Label("Open File…", systemImage: "folder") }
                     .buttonStyle(.borderedProminent)
                 Button { pasteLink() } label: { Label("Paste Link", systemImage: "link") }
                     .help("Reads the link on the clipboard, or lets you type one in")
@@ -155,7 +155,7 @@ private struct DocumentHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: doc.isPDF ? "doc.text.fill" : (doc.method != nil ? "globe" : "text.alignleft"))
+            Image(systemName: doc.isEPUB ? "book.closed.fill" : doc.isPDF ? "doc.text.fill" : (doc.method != nil ? "globe" : "text.alignleft"))
                 .font(.system(size: 22)).foregroundStyle(.secondary).frame(width: 30)
             VStack(alignment: .leading, spacing: 3) {
                 Text(doc.name).font(.headline).lineLimit(2)
@@ -437,7 +437,9 @@ private struct StartBar: View {
     private var progressText: String {
         if let label = model.progress.label { return label }
         let p = model.progress
-        return "\(p.done) of \(p.total) · \(Format.time(p.seconds)) of audio" + (p.eta.map { " · about \(Format.time($0)) left" } ?? "")
+        return "\(p.done) of \(p.total) · \(Format.time(p.seconds)) of audio"
+            + (model.realtimeFactor.map { " · " + Format.realtime($0) } ?? "")
+            + (p.eta.map { " · about \(Format.time($0)) left" } ?? "")
     }
 }
 
@@ -525,7 +527,7 @@ private struct PagesPopover: View {
                     .onSubmit { model.applyRanges() }
                     .help("Page ranges to narrate, separated by commas. Press Return to apply; leave empty for the whole file.")
                 Button { model.openPagePicker() } label: { Label("Choose Pages…", systemImage: "doc.text.magnifyingglass") }
-                    .help("Flip through the PDF and mark the pages to narrate (⇧⌘P)")
+                    .help("Flip through the \(doc.isEPUB ? "book" : "PDF") and mark the pages to narrate (⇧⌘P)")
             }
 
             if !doc.isEverythingSelected, !doc.selection.isEmpty {

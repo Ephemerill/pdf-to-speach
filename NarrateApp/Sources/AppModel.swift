@@ -13,7 +13,7 @@ final class AppModel {
     static let shared = AppModel()
 
     enum Source: String, CaseIterable, Identifiable {
-        case pdf = "PDF", text = "Text", link = "Link"
+        case pdf = "PDF", text = "Text", link = "Link"     // .pdf: any file with pages, PDF or EPUB
         var id: String { rawValue }
     }
 
@@ -87,8 +87,16 @@ final class AppModel {
     }
 
     // Work in flight
-    var isGenerating = false
+    var isGenerating = false {
+        didSet { if !isGenerating { realtimeFactor = nil; synthesisStart = nil } }
+    }
     var progress = GenerationProgress()
+    /// How many seconds of audio the engine is making per second right now ("5.4× real time"): only
+    /// chunks it synthesized count, not ones it found already made. nil until there's enough to tell.
+    private(set) var realtimeFactor: Double?
+    /// Audio synthesized by the current job, and when its synthesis began (its plan arrived).
+    private var synthesizedSeconds = 0.0
+    private var synthesisStart: Date?
     var isCapturing = false
     var captureLabel = "Capturing…"
     var loadingSampleID: String?
@@ -156,6 +164,32 @@ final class AppModel {
         return dir
     }()
 
+    /// EPUBs laid out into pages, as PDFs (the engine writes them; the page picker, OCR and Save as
+    /// PDF read them). Re-made whenever needed, so they're a cache: unused ones go after two weeks.
+    nonisolated static let booksCacheDir: URL = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Narrate").appendingPathComponent("Books")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    /// The engine touches a rendition each time its book is opened, so the modification date says when
+    /// it was last used.
+    nonisolated private static func pruneBooksCache() {
+        let fm = FileManager.default
+        let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
+        let files = (try? fm.contentsOfDirectory(at: booksCacheDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        var removed = 0
+        for f in files {
+            let date = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            // Leftovers of an interrupted layout go at once; renditions once they're unused.
+            if f.lastPathComponent.hasSuffix(".tmp") ? date < Date().addingTimeInterval(-3600) : date < cutoff {
+                if (try? fm.removeItem(at: f)) != nil { removed += 1 }
+            }
+        }
+        if removed > 0 { log.info("pruned \(removed) laid-out EPUBs from the cache") }
+    }
+
     /// The embedded Python runtime and engine script (overridable for development runs outside the bundle).
     static var pythonURL: URL {
         if let p = ProcessInfo.processInfo.environment["NARRATE_PYTHON"] { return URL(fileURLWithPath: p) }
@@ -172,10 +206,11 @@ final class AppModel {
         guard !started else { return }
         started = true
         Self.removeHighQualityLeftovers()
+        Task.detached(priority: .background) { Self.pruneBooksCache() }
         library.load()
         Self.removeStaleChunkFolders()
         browser.onDownloadedPDF = { [weak self] file in
-            self?.showToast("Saved the PDF to Downloads.", isError: false)
+            self?.showToast("Saved the \(file.pathExtension.uppercased()) to Downloads.", isError: false)
             self?.openPDF(file)
         }
         Task { await bootstrap() }
@@ -270,7 +305,7 @@ final class AppModel {
         log.info("open: \(urls.map(\.lastPathComponent).joined(separator: ", "), privacy: .public) status=\(String(describing: self.status), privacy: .public)")
         showLibrary = false                     // what was opened comes to the front (a text-only sidecar reopens it)
         // Files opened from Finder before the engine is up (e.g. double-clicking a PDF at launch): wait for it.
-        if !engineUp, urls.contains(where: { $0.pathExtension.lowercased() == "pdf" }) {
+        if !engineUp, urls.contains(where: { ["pdf", "epub"].contains($0.pathExtension.lowercased()) }) {
             pendingOpen = urls
             return
         }
@@ -281,14 +316,16 @@ final class AppModel {
         }
         for url in urls {
             let ext = url.pathExtension.lowercased()
-            if ext == "pdf" { openPDF(url); return }
+            if ext == "pdf" || ext == "epub" { openPDF(url); return }
             if url.lastPathComponent.lowercased().hasSuffix(".narrate.json") { reopen(sidecar: url); return }
             if ["mp3", "m4a", "wav"].contains(ext) {
                 let sidecar = url.deletingPathExtension().appendingPathExtension("narrate.json")
                 if FileManager.default.fileExists(atPath: sidecar.path) { reopen(sidecar: sidecar); return }
             }
         }
-        showToast("Drop a PDF, a link, or an audiobook Narrate made earlier.", isError: true)
+        let kindle = urls.contains { ["mobi", "azw", "azw3", "kfx"].contains($0.pathExtension.lowercased()) }
+        showToast(kindle ? "Kindle books can't be read — Narrate reads PDFs and DRM-free EPUBs."
+                         : "Drop a PDF, an EPUB, a link, or an audiobook Narrate made earlier.", isError: true)
     }
 
     /// A new document arrived while the reader was showing an earlier audiobook: go back to the
@@ -306,17 +343,23 @@ final class AppModel {
 
     func chooseFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.pdf, .mp3, .wav, UTType(filenameExtension: "m4a") ?? .audio, .json]
-        panel.message = "Choose a PDF, or an audiobook Narrate made earlier"
+        // Apple Books keeps EPUBs as folders ("org.idpf.epub-folder"); they show as files here when that
+        // type is known, and are opened like any EPUB.
+        let epubFolder = UTType("org.idpf.epub-folder").map { [$0] } ?? []
+        panel.allowedContentTypes = [.pdf, .epub] + epubFolder + [.mp3, .wav, UTType(filenameExtension: "m4a") ?? .audio, .json]
+        panel.message = "Choose a PDF or EPUB, or an audiobook Narrate made earlier"
         if panel.runModal() == .OK, let url = panel.url { open([url]) }
     }
 
     /// Read the whole file once — every page's text plus its chapters — then let the user pick pages.
+    /// An EPUB is laid out into pages first (the engine keeps that layout as a PDF in the cache), and
+    /// from then on is handled exactly like a PDF.
     func openPDF(_ url: URL) {
         guard !isExtracting, leaveReader() else { return }
         isExtracting = true
         extractLabel = "Reading \(url.lastPathComponent)…"
         source = .pdf
+        let isEPUB = url.pathExtension.lowercased() == "epub"
         let engine = engine
         Task {
             defer { isExtracting = false }
@@ -324,16 +367,17 @@ final class AppModel {
                 // The reply is every page's text: turning it into Swift strings and counting its words
                 // takes the better part of a second on a long book, so that happens off the main thread.
                 let read = try await Task.detached(priority: .userInitiated) {
-                    let r = try await engine.call("extract", ["path": url.path]) { p in
+                    let r = try await engine.call("extract", ["path": url.path, "cache_dir": Self.booksCacheDir.path]) { p in
                         if let label = p["label"] as? String { Task { @MainActor in self.extractLabel = label } }
                     }
                     return Self.document(fromExtract: r, url: url)
                 }.value
+                let kind = isEPUB ? "EPUB" : "PDF"
                 guard let (doc, scanned) = read else {
-                    showToast("No readable text found in that PDF.", isError: true); return
+                    showToast("No readable text found in that \(kind).", isError: true); return
                 }
                 setDocument(doc)
-                if !scanned.isEmpty { readPictures(path: url.path, pages: scanned) }
+                if !scanned.isEmpty, let pdf = doc.pdfPath { readPictures(path: pdf, pages: scanned) }
                 let outline = doc.outline
                 if !outline.isEmpty, doc.pages > 30 {
                     // Count chapters, not every section heading in the outline.
@@ -342,7 +386,10 @@ final class AppModel {
                     showToast("Found \(n) chapters — tick the ones you want, or choose pages.", isError: false)
                 }
             } catch {
-                showToast("Couldn't read that PDF: \(error.localizedDescription)", isError: true)
+                // The engine's EPUB errors are already sentences ("This EPUB is copy-protected…").
+                let message = error.localizedDescription
+                showToast(isEPUB && message.hasSuffix(".") ? message : "Couldn't read that \(isEPUB ? "EPUB" : "PDF"): \(message)",
+                          isError: true)
             }
         }
     }
@@ -362,9 +409,11 @@ final class AppModel {
             OutlineEntry(id: i, title: e["title"] as? String ?? "Untitled", level: e["level"] as? Int ?? 1,
                          first: e["first"] as? Int ?? 1, last: e["last"] as? Int ?? 1)
         }
+        let isEPUB = r["format"] as? String == "epub"
         let doc = SourceDocument(pdfName: r["name"] as? String ?? url.lastPathComponent, path: url.path,
                                  pageBlocks: blocks, allBlocks: allBlocks, outline: outline,
-                                 outlineSource: r["outline_source"] as? String ?? "none")
+                                 outlineSource: r["outline_source"] as? String ?? "none",
+                                 format: isEPUB ? "EPUB" : "PDF", pdfPath: r["pdf"] as? String ?? url.path)
         return (doc, scanned)
     }
 
@@ -390,12 +439,12 @@ final class AppModel {
             let found = await PDFScan.ocr(path: path, queue: queue, total: pages.count,
                                           holdsRest: { self.isGenerating }) { p, text, _, _ in
                 // Cancelled (another file, or this one again): pages still in the pipe belong to the old one.
-                guard !Task.isCancelled, self.document?.path == path else { return }
+                guard !Task.isCancelled, self.document?.pdfPath == path else { return }
                 if let text { self.document?.fillPage(p, clean: text.clean, all: text.all) }
                 self.ocrPending.remove(p)
                 if self.generateWhenReady, self.canGenerate { self.generateWhenReady = false; self.generate() }
             }
-            guard !Task.isCancelled, document?.path == path else { return }
+            guard !Task.isCancelled, document?.pdfPath == path else { return }
             ocrPending = []
             if found.isEmpty, document?.words == 0 {
                 showToast("No readable text found — the scanned pages couldn't be read.", isError: true)
@@ -483,7 +532,7 @@ final class AppModel {
                     // Opening it counts as playing it, for the policy.
                     if library.item(id) != nil { library.touch(id) } else { library.record(sidecar: sidecar, narration: n) }
                 }
-                if announce { showToast("Reopened an audiobook Narrate made earlier. Drop a PDF to make a new one.", isError: false) }
+                if announce { showToast("Reopened an audiobook Narrate made earlier. Drop a PDF or EPUB to make a new one.", isError: false) }
             } catch let error as CocoaError where error.code == .fileNoSuchFile && inLibrary {
                 // The sidecar is there but its audio isn't: the policy removed it. The Library can make it again.
                 let title = library.item(id)?.title ?? Library.stem(of: id, voice: "")
@@ -603,7 +652,7 @@ final class AppModel {
             do {
                 switch try await browser.load(url) {
                 case .pdf(let file):
-                    showToast("That link is a PDF — saved it to Downloads.", isError: false)
+                    showToast("That link is \(file.pathExtension.lowercased() == "epub" ? "an EPUB" : "a PDF") — saved it to Downloads.", isError: false)
                     openPDF(file)
                 case .page:
                     captureLabel = "Reading article…"
@@ -947,6 +996,7 @@ final class AppModel {
                                wordOffset: $0["word_offset"] as? Int ?? 0, wordCount: $0["words"] as? Int ?? 0)
             }
             progress = GenerationProgress(label: nil, done: 0, total: chunks.count)
+            synthesizedSeconds = 0; synthesisStart = Date(); realtimeFactor = nil
             if switching, let t = timeline {
                 voiceSwitch = VoiceSwitch(job: j.id, chunks: chunks)
                 // The listener may have moved on since the switch was asked for.
@@ -960,6 +1010,12 @@ final class AppModel {
             guard let index = p["index"] as? Int, let path = p["path"] as? String else { return }
             let words = (p["words"] as? [[Double]] ?? []).compactMap { $0.count == 2 ? (start: $0[0], end: $0[1]) : nil }
             let url = URL(fileURLWithPath: path), duration = p["duration"] as? Double ?? 0
+            if p["cached"] as? Bool != true, let since = synthesisStart {
+                synthesizedSeconds += duration
+                // A couple of seconds in, so the first chunk (which also waits for the model) doesn't set it.
+                let elapsed = Date().timeIntervalSince(since)
+                if elapsed >= 2, synthesizedSeconds > 0 { realtimeFactor = synthesizedSeconds / elapsed }
+            }
             if voiceSwitch?.job == j.id {
                 guard index >= 0, index < voiceSwitch?.chunks.count ?? 0 else { return }
                 // In place, holding no copy: copying the switch out and back duplicated the whole book's
@@ -1354,11 +1410,16 @@ final class AppModel {
         panel.title = "Save Pages as PDF"
         panel.message = "Saves the \(x.pages.count == 1 ? "chosen page" : "\(x.pages.count) chosen pages") of \(x.name) as a new PDF."
         panel.nameFieldStringValue = x.suggestedName
-        panel.directoryURL = URL(fileURLWithPath: x.path).deletingLastPathComponent()
+        // Next to the original — unless that's somewhere a new file would be out of place, like Apple
+        // Books' library folder (it would turn up as a book) or the cache an EPUB's rendition lives in.
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let beside = URL(fileURLWithPath: x.sourcePath).deletingLastPathComponent()
+        panel.directoryURL = beside.path.hasPrefix(home + "/Library/") || !FileManager.default.isWritableFile(atPath: beside.path)
+            ? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0] : beside
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let dest = panel.url else { return }
-        if dest.standardizedFileURL.path == URL(fileURLWithPath: x.path).standardizedFileURL.path {
+        if [x.path, x.sourcePath].contains(where: { dest.standardizedFileURL.path == URL(fileURLWithPath: $0).standardizedFileURL.path }) {
             showToast("Choose another name — that would replace the original PDF.", isError: true); return
         }
         isSavingPDF = true
