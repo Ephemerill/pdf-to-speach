@@ -356,7 +356,7 @@ def misaki_to_ipa(ps: str) -> str:
 # Word packs use a stricter respelling than the user's list, with no guessing: one vowel per syllable,
 # every syllable from this closed key, CAPITALS for the stressed one ("kuh-PUR-nee-uhm"), a leading
 # comma for a secondary stress (",neb-yoo-kuhd-NEZ-er").
-_PACK_VOWELS = [("air", "ɛɹ"), ("eer", "ɪɹ"), ("igh", "I"), ("eye", "I"), ("ah", "ɑ"), ("aw", "ɔ"),
+_PACK_VOWELS = [("air", "ɛɹ"), ("arr", "ær"), ("eer", "ɪɹ"), ("igh", "I"), ("eye", "I"), ("ah", "ɑ"), ("aw", "ɔ"),
                 ("ay", "A"), ("ar", "ɑɹ"), ("eh", "ɛ"), ("ee", "i"), ("er", "ɜɹ"), ("ur", "ɜɹ"),
                 ("ih", "ɪ"), ("oh", "O"), ("oo", "u"), ("or", "ɔɹ"), ("ow", "W"), ("oy", "Y"),
                 ("uh", "ʌ"), ("uu", "ʊ"), ("a", "æ"), ("e", "ɛ"), ("i", "ɪ"), ("o", "ɑ"), ("u", "ʌ")]
