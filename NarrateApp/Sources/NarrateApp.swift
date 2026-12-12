@@ -13,7 +13,7 @@ struct NarrateApp: App {
     }
 
     var body: some Scene {
-        Window("Narrate", id: "main") {
+        Window("Fenrir", id: "main") {
             ContentView()
                 .environment(model)
                 .onAppear { model.start() }
@@ -62,7 +62,7 @@ struct NarrateApp: App {
             SettingsView().environment(model)
         }
 
-        Window("Narrate Browser", id: "browser") {
+        Window("Fenrir Browser", id: "browser") {
             BrowserWindow().environment(model)
         }
         .defaultSize(width: 1100, height: 820)

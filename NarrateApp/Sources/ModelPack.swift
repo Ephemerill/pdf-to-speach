@@ -183,7 +183,7 @@ private final class RangeFetch: NSObject, URLSessionDataDelegate, @unchecked Sen
         handle = h
         defer { try? h.close() }
         var req = URLRequest(url: url)
-        req.setValue("Narrate/\(Updater.currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Fenrir/\(Updater.currentVersion)", forHTTPHeaderField: "User-Agent")
         if have > 0 { req.setValue("bytes=\(have)-", forHTTPHeaderField: "Range") }
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Narrate ▸ Settings… (⌘,): the options that almost never change, kept off the setup screen.
+/// Fenrir ▸ Settings… (⌘,): the options that almost never change, kept off the setup screen.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -75,7 +75,7 @@ struct SettingsView: View {
 
             Section("Updates") {
                 Toggle("Check for updates automatically", isOn: $updater.automatic)
-                LabeledContent("Narrate \(Updater.currentVersion)") {
+                LabeledContent("Fenrir \(Updater.currentVersion)") {
                     Button("Check Now") { model.updater.check() }.disabled(!model.updater.canCheck)
                 }
             }

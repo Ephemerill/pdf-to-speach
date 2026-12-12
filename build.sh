@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Builds dist/Narrate.app — a self-contained Mac app (Swift UI + embedded Python engine) — and,
+# Builds dist/Fenrir.app — a self-contained Mac app (Swift UI + embedded Python engine) — and,
 # with --dmg, the disk image people download.
 #
 #   ./build.sh              full build (downloads a relocatable Python + deps on first run, cached in build/)
 #   ./build.sh --swift      rebuild only the Swift binary into the existing app (fast, for UI work)
-#   ./build.sh --dmg        full build, then dist/Narrate-<version>-<arch>.dmg
+#   ./build.sh --dmg        full build, then dist/Fenrir-<version>-<arch>.dmg
 #
 #   ARCH=x86_64 ./build.sh --dmg      Intel build (on Apple Silicon this needs Rosetta for the pip step)
 #
@@ -34,7 +34,7 @@ SPARKLE_VER="2.10.0"
 SPARKLE_URL="https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VER}/Sparkle-${SPARKLE_VER}.tar.xz"
 VERSION=$(plutil -extract CFBundleShortVersionString raw NarrateApp/Resources/Info.plist)
 
-APP="dist/Narrate.app"
+APP="dist/Fenrir.app"
 CONTENTS="$APP/Contents"
 RES="$CONTENTS/Resources"
 BUILD="build"
@@ -87,7 +87,7 @@ xcrun swiftc -O -parse-as-library -swift-version 5 -target "${ARCH}-apple-macos$
   -module-cache-path "$MODCACHE" -F "$SPARKLE" -framework Sparkle \
   -Xlinker -weak_framework -Xlinker FoundationModels \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-  NarrateApp/Sources/*.swift -o "$CONTENTS/MacOS/Narrate"
+  NarrateApp/Sources/*.swift -o "$CONTENTS/MacOS/Fenrir"
 # The voice orbs' shader → default.metallib (SwiftUI's ShaderLibrary.default).
 echo "▸ Compiling shaders…"
 xcrun -sdk macosx metal -target "air64-apple-macos${MIN_MACOS}" -c NarrateApp/Shaders/VoiceOrb.metal -o "$BUILD/VoiceOrb.air"
@@ -100,7 +100,7 @@ fi
 if $swift_only && [[ -d "$RES/python" ]]; then
   cp NarrateApp/Resources/Info.plist "$CONTENTS/Info.plist"
   cp "$BUILD/default.metallib" "$RES/default.metallib"
-  sign "$CONTENTS/MacOS/Narrate" >/dev/null 2>&1 || true
+  sign "$CONTENTS/MacOS/Fenrir" >/dev/null 2>&1 || true
   echo "✓ Swift binary updated in $APP"
   exit 0
 fi
@@ -164,7 +164,7 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
         if file -b "$f" | grep -q "Mach-O"; then sign "$f" >/dev/null 2>&1 || true; fi
       done
   sign_sparkle >/dev/null
-  sign "$CONTENTS/MacOS/Narrate" >/dev/null
+  sign "$CONTENTS/MacOS/Fenrir" >/dev/null
   sign "$APP" >/dev/null
   codesign --verify --deep --strict "$APP"
 else
@@ -185,28 +185,28 @@ notarize() {   # notarize <zip-or-dmg>
 }
 if [[ -n "$NOTARY_PROFILE" ]]; then
   [[ -n "$SIGN_IDENTITY" ]] || { echo "NOTARY_PROFILE needs SIGN_IDENTITY too"; exit 1; }
-  ditto -c -k --keepParent "$APP" "$BUILD/Narrate.zip"
-  notarize "$BUILD/Narrate.zip"
+  ditto -c -k --keepParent "$APP" "$BUILD/Fenrir.zip"
+  notarize "$BUILD/Fenrir.zip"
   xcrun stapler staple "$APP"
-  rm -f "$BUILD/Narrate.zip"
+  rm -f "$BUILD/Fenrir.zip"
 fi
 
 # ---------------------------------------------------------------- 6. Disk image
-DMG="dist/Narrate-${VERSION}-${ARCH}.dmg"
+DMG="dist/Fenrir-${VERSION}-${ARCH}.dmg"
 echo "▸ Creating $DMG…"
 STAGE="$BUILD/dmg-stage"
-rm -rf "$STAGE" "$DMG" "$BUILD/Narrate-rw.dmg"
+rm -rf "$STAGE" "$DMG" "$BUILD/Fenrir-rw.dmg"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp "$BUILD/AppIcon.icns" "$STAGE/.VolumeIcon.icns"
-hdiutil create -quiet -volname "Narrate" -srcfolder "$STAGE" -fs HFS+ -format UDRW -ov "$BUILD/Narrate-rw.dmg"
+hdiutil create -quiet -volname "Fenrir" -srcfolder "$STAGE" -fs HFS+ -format UDRW -ov "$BUILD/Fenrir-rw.dmg"
 # Give the mounted volume the app icon and a tidy "drag to Applications" window before compressing.
-MOUNT=$(hdiutil attach -readwrite -noverify -nobrowse "$BUILD/Narrate-rw.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')
+MOUNT=$(hdiutil attach -readwrite -noverify -nobrowse "$BUILD/Fenrir-rw.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')
 SetFile -a C "$MOUNT" 2>/dev/null || true
 osascript >/dev/null 2>&1 <<EOF || true
 tell application "Finder"
-  tell disk "Narrate"
+  tell disk "Fenrir"
     open
     set current view of container window to icon view
     set toolbar visible of container window to false
@@ -215,7 +215,7 @@ tell application "Finder"
     set opts to icon view options of container window
     set arrangement of opts to not arranged
     set icon size of opts to 112
-    set position of item "Narrate.app" of container window to {140, 170}
+    set position of item "Fenrir.app" of container window to {140, 170}
     set position of item "Applications" of container window to {420, 170}
     close
   end tell
@@ -223,8 +223,8 @@ end tell
 EOF
 sync
 hdiutil detach -quiet "$MOUNT"
-hdiutil convert -quiet "$BUILD/Narrate-rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$DMG"
-rm -f "$BUILD/Narrate-rw.dmg"
+hdiutil convert -quiet "$BUILD/Fenrir-rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$DMG"
+rm -f "$BUILD/Fenrir-rw.dmg"
 rm -rf "$STAGE"
 
 if [[ -n "$SIGN_IDENTITY" ]]; then

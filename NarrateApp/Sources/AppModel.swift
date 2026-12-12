@@ -71,7 +71,7 @@ final class AppModel {
     var showVoicePicker = false
 
     // Options (remembered between launches)
-    var voiceID = UserDefaults.standard.string(forKey: "voice") ?? "af_heart" {
+    var voiceID = UserDefaults.standard.string(forKey: "voice") ?? "am_fenrir" {
         didSet { UserDefaults.standard.set(voiceID, forKey: "voice") }
     }
     var speed = UserDefaults.standard.object(forKey: "speed") as? Double ?? 1.0 {
@@ -324,8 +324,8 @@ final class AppModel {
             }
         }
         let kindle = urls.contains { ["mobi", "azw", "azw3", "kfx"].contains($0.pathExtension.lowercased()) }
-        showToast(kindle ? "Kindle books can't be read — Narrate reads PDFs and DRM-free EPUBs."
-                         : "Drop a PDF, an EPUB, a link, or an audiobook Narrate made earlier.", isError: true)
+        showToast(kindle ? "Kindle books can't be read — Fenrir reads PDFs and DRM-free EPUBs."
+                         : "Drop a PDF, an EPUB, a link, or an audiobook Fenrir made earlier.", isError: true)
     }
 
     /// A new document arrived while the reader was showing an earlier audiobook: go back to the
@@ -347,7 +347,7 @@ final class AppModel {
         // type is known, and are opened like any EPUB.
         let epubFolder = UTType("org.idpf.epub-folder").map { [$0] } ?? []
         panel.allowedContentTypes = [.pdf, .epub] + epubFolder + [.mp3, .wav, UTType(filenameExtension: "m4a") ?? .audio, .json]
-        panel.message = "Choose a PDF or EPUB, or an audiobook Narrate made earlier"
+        panel.message = "Choose a PDF or EPUB, or an audiobook Fenrir made earlier"
         if panel.runModal() == .OK, let url = panel.url { open([url]) }
     }
 
@@ -532,7 +532,7 @@ final class AppModel {
                     // Opening it counts as playing it, for the policy.
                     if library.item(id) != nil { library.touch(id) } else { library.record(sidecar: sidecar, narration: n) }
                 }
-                if announce { showToast("Reopened an audiobook Narrate made earlier. Drop a PDF or EPUB to make a new one.", isError: false) }
+                if announce { showToast("Reopened an audiobook Fenrir made earlier. Drop a PDF or EPUB to make a new one.", isError: false) }
             } catch let error as CocoaError where error.code == .fileNoSuchFile && inLibrary {
                 // The sidecar is there but its audio isn't: the policy removed it. The Library can make it again.
                 let title = library.item(id)?.title ?? Library.stem(of: id, voice: "")
@@ -1343,7 +1343,7 @@ final class AppModel {
         guard let n = narration, !alreadyExporting() else { return }
         let panel = NSSavePanel()
         panel.title = "Export Read-Along Data"
-        panel.message = "Save the text and word timings as JSON. Keep it next to the exported audio to reopen the book in Narrate with read-along."
+        panel.message = "Save the text and word timings as JSON. Keep it next to the exported audio to reopen the book in Fenrir with read-along."
         panel.nameFieldStringValue = (n.name as NSString).deletingPathExtension + ".narrate.json"
         panel.canCreateDirectories = true
         panel.allowedContentTypes = [.json]
