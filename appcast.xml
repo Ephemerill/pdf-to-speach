@@ -6,6 +6,22 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Narrate 2.7.8</title>
+      <pubDate>Sat, 12 Dec 2026 19:42:27 GMT</pubDate>
+      <sparkle:version>17</sparkle:version>
+      <sparkle:shortVersionString>2.7.8</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Cleaner reading of converted ebooks and book scans</h3>
+<ul>
+<li><b>No more &quot;?&quot; boxes in the middle of words</b>: some PDFs, especially ones converted from ebooks, draw &quot;fi&quot;, &quot;Th&quot;, &quot;ft&quot; or &quot;fl&quot; as a single shape without saying which letters it is. Narrate now works it out from the words around it, so you see and hear &quot;firstborn&quot;, &quot;After&quot; and &quot;The&quot; again. Unreadable bullet symbols are left out.</li>
+<li><b>Two-page book scans read in order</b>: when a PDF page shows two book pages side by side, Narrate reads the left page and then the right instead of mixing their lines, and skips the running heads, page numbers and margin references.</li>
+<li>To apply this to a book you&#x27;ve already made, open the PDF again and generate it.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.8/Narrate.zip" type="application/octet-stream" sparkle:edSignature="eXQkpAfXqm9AiLFCxQtc5SrbhuWGixHdrMKYvu80zYWvw2YOeYPjWYkxeV4QS0fwtkCeudLOMpU6r2EhxaQHBQ==" length="136438703" />
+    </item>
+    <item>
       <title>Narrate 2.7.7</title>
       <pubDate>Tue, 08 Dec 2026 18:28:52 GMT</pubDate>
       <sparkle:version>16</sparkle:version>
