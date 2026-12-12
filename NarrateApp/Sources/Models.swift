@@ -34,7 +34,7 @@ struct Voice: Identifiable, Hashable {
 
 // MARK: - Source document
 
-/// A chapter (or any bookmark/heading) of a PDF and the pages it spans.
+/// A chapter (or any bookmark/heading) of a PDF or EPUB and the pages it spans.
 struct OutlineEntry: Identifiable, Equatable {
     let id: Int
     var title: String
@@ -47,8 +47,14 @@ struct OutlineEntry: Identifiable, Equatable {
 struct SourceDocument: Equatable {
     var name: String
     var path: String?          // nil for pasted / captured text
-    var pages: Int             // 0 when not a PDF
+    var pages: Int             // 0 when not a PDF or EPUB
     var method: String?        // how a web capture got its text
+    /// "PDF" or "EPUB" for a paged document.
+    var format = "PDF"
+    /// The PDF the pages are shown and copied from: the file itself, or for an EPUB the engine's
+    /// laid-out rendition of it (in Caches). Page numbers are this file's.
+    var pdfPath: String?
+    var isEPUB: Bool { format == "EPUB" }
 
     /// Pasted / captured text, already in paragraphs.
     private var text: [String] = []
@@ -70,7 +76,7 @@ struct SourceDocument: Equatable {
     var skippedWords: Int { isPDF ? selectedAll - selectedClean : 0 }
     var outline: [OutlineEntry] = []
     var outlineSource = "none"
-    /// PDFs: the 1-based page numbers that will be narrated. Everything else in the file is ignored —
+    /// PDFs and EPUBs: the 1-based page numbers that will be narrated. Everything else in the file is ignored —
     /// the preview, the word count and the reader only ever see these pages.
     var selection = IndexSet() { didSet { countSelected() } }
 
@@ -81,8 +87,9 @@ struct SourceDocument: Equatable {
     }
 
     init(pdfName name: String, path: String, pageBlocks: [[String]], allBlocks: [[String]]?,
-         outline: [OutlineEntry], outlineSource: String) {
+         outline: [OutlineEntry], outlineSource: String, format: String = "PDF", pdfPath: String? = nil) {
         self.name = name; self.path = path; self.pages = pageBlocks.count
+        self.format = format; self.pdfPath = pdfPath ?? path
         cleanBlocks = pageBlocks
         self.allBlocks = allBlocks?.count == pageBlocks.count ? allBlocks! : pageBlocks
         let count = { (b: [String]) in b.reduce(0) { $0 + Self.wordCount($1) } }
@@ -257,17 +264,18 @@ struct SourceDocument: Equatable {
     }
 }
 
-/// Some pages of a PDF — the ones chosen for narration — to be saved as a PDF of their own.
+/// Some pages of a PDF or EPUB — the ones chosen for narration — to be saved as a PDF of their own.
 struct PDFExtract: Equatable, Sendable {
-    let path: String
+    let path: String            // the PDF the pages are copied from (an EPUB's rendition)
+    let sourcePath: String      // the file that was opened, PDF or EPUB
     let name: String            // the source file's name
     let pages: IndexSet         // 1-based
     let total: Int
     let outline: [OutlineEntry]
 
     init?(_ doc: SourceDocument) {
-        guard doc.isPDF, let path = doc.path, !doc.selection.isEmpty else { return nil }
-        self.path = path; name = doc.name; pages = doc.selection; total = doc.pages; outline = doc.outline
+        guard doc.isPDF, let source = doc.path, let path = doc.pdfPath, !doc.selection.isEmpty else { return nil }
+        self.path = path; sourcePath = source; name = doc.name; pages = doc.selection; total = doc.pages; outline = doc.outline
     }
 
     /// Fewer pages than the whole file — otherwise there's nothing to trim.
@@ -377,6 +385,10 @@ enum Format {
         let s = max(0, Int(seconds.rounded()))
         let h = s / 3600, m = s % 3600 / 60, x = s % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, x) : String(format: "%d:%02d", m, x)
+    }
+    /// "5.4× real time" (whole numbers past 10: "23× real time").
+    static func realtime(_ factor: Double) -> String {
+        (factor >= 10 ? String(format: "%.0f", factor) : String(format: "%.1f", factor)) + "× real time"
     }
     static func bytes(_ b: Int64) -> String {
         b > 1_000_000 ? String(format: "%.1f MB", Double(b) / 1e6) : "\(b / 1000) KB"

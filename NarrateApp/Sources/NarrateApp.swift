@@ -25,7 +25,7 @@ struct NarrateApp: App {
                 Button("Check for Updates…") { model.updater.check() }.disabled(!model.updater.canCheck)
             }
             CommandGroup(replacing: .newItem) {
-                Button("Open PDF…") { model.chooseFile() }.keyboardShortcut("o")
+                Button("Open…") { model.chooseFile() }.keyboardShortcut("o")
                 Button("Library…") { model.showLibrary = true }.keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Choose Pages…") { model.openPagePicker() }.keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(model.document?.isPDF != true || model.showReader)
@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    // PDFs (and Narrate audiobooks) opened from Finder / dropped on the Dock icon.
+    // PDFs, EPUBs (and Narrate audiobooks) opened from Finder / dropped on the Dock icon.
     func application(_ application: NSApplication, open urls: [URL]) {
         Task { @MainActor in AppModel.shared.open(urls) }
     }

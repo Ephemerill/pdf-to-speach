@@ -12,7 +12,7 @@ struct PagePickerWindow: View {
     @State private var rangeStart: Int? = nil
 
     var body: some View {
-        if let doc = model.document, doc.isPDF, let path = doc.path {
+        if let doc = model.document, doc.isPDF, let path = doc.pdfPath {
             HStack(spacing: 0) {
                 PDFPagesView(url: URL(fileURLWithPath: path), selection: doc.selection, currentPage: $currentPage, jump: $jump)
                 Divider()
@@ -54,8 +54,8 @@ struct PagePickerWindow: View {
                 }
             }
         } else {
-            ContentUnavailableView("No PDF open", systemImage: "doc.text",
-                                   description: Text("Drop a PDF on the Narrate window, then choose pages here."))
+            ContentUnavailableView("No book open", systemImage: "doc.text",
+                                   description: Text("Drop a PDF or EPUB on the Narrate window, then choose pages here."))
                 .frame(minWidth: 600, minHeight: 400)
         }
     }

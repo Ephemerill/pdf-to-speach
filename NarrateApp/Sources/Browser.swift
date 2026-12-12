@@ -19,7 +19,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     var canGoBack = false
     var canGoForward = false
     var isOpen = false
-    /// A PDF the user navigated to in the window (as opposed to one `load(_:)` was waiting for).
+    /// A PDF or EPUB the user navigated to in the window (as opposed to one `load(_:)` was waiting for).
     var onDownloadedPDF: ((URL) -> Void)?
 
     @ObservationIgnored let webView: WKWebView
@@ -116,10 +116,18 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
         finishLoad(.failure(error))
     }
 
-    // MARK: PDFs — save the file and hand it to the app instead of showing it in the web view.
+    // MARK: PDFs and EPUBs — save the file and hand it to the app instead of showing it in the web view.
+
+    /// What the download in progress is: "pdf" or "epub".
+    @ObservationIgnored private var downloadExtension = "pdf"
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        if navigationResponse.isForMainFrame, navigationResponse.response.mimeType?.lowercased() == "application/pdf" { return .download }
+        guard navigationResponse.isForMainFrame else { return .allow }
+        let mime = navigationResponse.response.mimeType?.lowercased() ?? ""
+        let ext = navigationResponse.response.url?.pathExtension.lowercased() ?? ""
+        if mime == "application/pdf" { downloadExtension = "pdf"; return .download }
+        // EPUBs are often served as a generic download; the address gives them away.
+        if mime == "application/epub+zip" || (ext == "epub" && !mime.hasPrefix("text/")) { downloadExtension = "epub"; return .download }
         return .allow
     }
 
@@ -130,12 +138,13 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
         let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-        var name = suggestedFilename.isEmpty ? "Document.pdf" : suggestedFilename
-        if !name.lowercased().hasSuffix(".pdf") { name += ".pdf" }
+        let ext = downloadExtension
+        var name = suggestedFilename.isEmpty ? "Document.\(ext)" : suggestedFilename
+        if !name.lowercased().hasSuffix(".\(ext)") { name += ".\(ext)" }
         var dest = dir.appendingPathComponent(name)
         var n = 2
         while FileManager.default.fileExists(atPath: dest.path) {
-            dest = dir.appendingPathComponent("\((name as NSString).deletingPathExtension) \(n).pdf"); n += 1
+            dest = dir.appendingPathComponent("\((name as NSString).deletingPathExtension) \(n).\(ext)"); n += 1
         }
         downloadDestination = dest
         return dest
