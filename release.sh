@@ -5,7 +5,7 @@
 #
 # What it does:
 #   1. ./build.sh --dmg, signed with the Developer ID and notarized (app and DMG, tickets stapled)
-#   2. zips the stapled app (the Sparkle update archive — also what 2.4's old in-app updater fetches)
+#   2. zips the stapled app (the Sparkle update archive)
 #   3. signs the zip with the EdDSA key in the keychain (generate_keys --account narrate)
 #   4. creates GitHub release v<version> with the DMG + zip and the notes
 #   5. adds the update to appcast.xml on the gh-pages branch (served by GitHub Pages at SUFeedURL)
