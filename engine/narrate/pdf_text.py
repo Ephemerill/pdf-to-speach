@@ -573,7 +573,7 @@ def _note_rule(page: fitz.Page, half: tuple[float, float] | None = None,
 
 
 def _classify(pages: list[list[_Block]], rules: list[float | None], heights: list[float],
-              halves: list[bool] | None = None, slides: bool = False) -> None:
+              halves: list[bool] | None = None, slides: bool = False, notes_only: bool = False) -> None:
     """Fill in each block's kind (see the comment at the top of this section). `halves` marks the
     entries of `pages` that are one book page of a spread, where book furniture is looked for too.
     On `slides` small print at the bottom is part of the slide, not a footnote, and a line repeated on
@@ -586,6 +586,9 @@ def _classify(pages: list[list[_Block]], rules: list[float | None], heights: lis
         return
     body = sizes.most_common(1)[0][0]
     small = body * 0.92
+    if notes_only:
+        _endnotes(pages, small)
+        return
 
     # Running heads: digits ignored, repeated in the margins of many pages.
     def key(t: str) -> str:
@@ -767,7 +770,11 @@ def _book_furniture(page: list[_Block], h: float) -> None:
 
 def extract(path: str, first_page: int | None = None, last_page: int | None = None,
             progress: Callable[[str], None] | None = None, with_outline: bool = True,
-            slides: bool = False) -> Document:
+            slides: bool = False, furniture: str = "print") -> Document:
+    """`furniture` says what there is to skip. A "print"ed book or paper has running heads, page
+    numbers and footnotes. A document or ebook laid out by us has only its "notes" (lists of endnotes):
+    a chapter heading at the top of a page or an often-repeated line is text. A text file or a
+    spreadsheet has "none"."""
     doc = fitz.open(path)
     total = doc.page_count
     start = max(1, first_page or 1)
@@ -839,7 +846,8 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     for pno, lines in heading_lines.items():
         if lines:
             heading_lines[pno] = [(size, bold, glyphs.fix(t)) for size, bold, t in lines]
-    _classify(pages, rules, heights, halves, slides)
+    if furniture != "none":
+        _classify(pages, rules, heights, halves, slides, furniture == "notes")
 
     # Tables, figure axes and math soup are never worth reading; page numbers fail that test but are
     # kept in the literal reading.

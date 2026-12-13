@@ -177,7 +177,7 @@ final class AppModel {
     /// it was last used.
     nonisolated private static func pruneBooksCache() {
         let fm = FileManager.default
-        let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
+        let cutoff = Date().addingTimeInterval(-30 * 24 * 3600)
         let files = (try? fm.contentsOfDirectory(at: booksCacheDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         var removed = 0
         for f in files {

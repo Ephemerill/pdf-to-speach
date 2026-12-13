@@ -46,7 +46,7 @@ enum WebRendition {
     }
 
     /// Bump when renditions are made differently, so cached ones are rebuilt.
-    private static let version = 3
+    private static let version = 4
     /// US Letter with ¾" margins, for documents (slides keep their own size).
     private static let paper = NSSize(width: 612, height: 792)
     private static let margin: CGFloat = 54
@@ -74,18 +74,27 @@ enum WebRendition {
             } else if source == .slides {
                 try await WebPrinter().slides(html: preview, readAccess: preview.deletingLastPathComponent(), to: tmp)
             } else {
-                // Quick Look clips a cell's text at the column's width, as Excel shows it; on paper
-                // (and in the narration) the whole text is wanted, so cells wrap instead.
-                let css = source == .spreadsheet ? """
-                    table, col { width: auto !important; }
-                    td { white-space: normal !important; max-width: 300px; }
-                    td > div { width: auto !important; overflow: visible !important; white-space: normal !important; }
-                    """ : nil
-                try await WebPrinter().pages(html: preview, readAccess: preview.deletingLastPathComponent(), to: tmp, css: css)
+                let folder = preview.deletingLastPathComponent()
+                if source == .spreadsheet {
+                    // Quick Look clips a cell's text at the column's width, as Excel shows it; on paper
+                    // (and in the narration) the whole text is wanted, so cells wrap instead.
+                    let css = """
+                        table, col { width: auto !important; }
+                        td { white-space: normal !important; max-width: 300px; }
+                        td > div { width: auto !important; overflow: visible !important; white-space: normal !important; }
+                        """
+                    try await printSheets(preview, to: tmp, css: css)
+                } else {
+                    // Quick Look's page is taller than a printed one, which left a blank page behind.
+                    try await WebPrinter().pages(html: preview, readAccess: folder, to: tmp,
+                                                 css: "body > div { min-height: 0 !important; }")
+                }
             }
         case .webPage:
             progress("Laying out the page…")
-            try await WebPrinter().pages(html: url, readAccess: url.deletingLastPathComponent(), to: tmp)
+            // Scripts are off, so hide the "please turn on JavaScript" notices pages keep for that.
+            try await WebPrinter().pages(html: url, readAccess: url.deletingLastPathComponent(), to: tmp,
+                                         css: "noscript { display: none !important; }", fitWidth: true)
         case .richText:
             progress("Laying out the pages…")
             try printText(url, to: tmp)
@@ -139,18 +148,58 @@ enum WebRendition {
         throw Failure(message: "macOS couldn't open that file to lay it out. If it opens in Word or PowerPoint, save it as a PDF and drop that here.")
     }
 
+    /// A workbook's preview is a row of tabs over a frame showing one sheet, which would print as just
+    /// the first screenful of the first sheet. So each sheet's own page is printed, and they're joined.
+    @MainActor
+    private static func printSheets(_ preview: URL, to out: URL, css: String) async throws {
+        let folder = preview.deletingLastPathComponent()
+        let html = (try? String(contentsOf: preview, encoding: .utf8)) ?? ""
+        let tab = #/class="TabViewItem[^"]*">\s*<div class="TabHeader">.*?</div>\s*<a href="([^"/]+)"/#
+        var sheets = html.matches(of: tab).map { folder.appendingPathComponent(String($0.1)) }
+        if sheets.isEmpty { sheets = [preview] }
+        let joined = PDFDocument()
+        var parts: [PDFDocument] = []                          // pages belong to these until written
+        for (i, sheet) in sheets.enumerated() {
+            let part = out.deletingLastPathComponent().appendingPathComponent("sheet-\(UUID().uuidString).pdf.tmp")
+            defer { try? FileManager.default.removeItem(at: part) }
+            try await WebPrinter().pages(html: sheet, readAccess: folder, to: part, css: css, fitWidth: true)
+            guard let data = try? Data(contentsOf: part), let doc = PDFDocument(data: data) else { continue }
+            // An empty sheet would only add a blank page.
+            let text = (doc.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty && !(joined.pageCount == 0 && i == sheets.count - 1) { continue }
+            parts.append(doc)
+            for p in 0..<doc.pageCount {
+                if let page = doc.page(at: p) { joined.insert(page, at: joined.pageCount) }
+            }
+        }
+        guard joined.pageCount > 0, withExtendedLifetime(parts, { joined.write(to: out) }) else {
+            throw Failure(message: "That spreadsheet couldn't be laid out.")
+        }
+    }
+
     // MARK: Text system
 
-    /// RTF, RTFD, OpenDocument and friends, paginated by an NSTextView as TextEdit prints them.
+    /// RTF, RTFD, OpenDocument and friends, a text view to a page, as TextEdit wraps to page.
     @MainActor
     private static func printText(_ url: URL, to out: URL) throws {
         var attrs: NSDictionary? = nil
         let text: NSAttributedString
         do {
-            text = try NSAttributedString(url: url, options: [:], documentAttributes: &attrs)
+            let types: [String: NSAttributedString.DocumentType] =
+                ["rtf": .rtf, "rtfd": .rtfd, "odt": .openDocument, "wordml": .wordML]
+            var options: [NSAttributedString.DocumentReadingOptionKey: Any] = [:]
+            if let type = types[url.pathExtension.lowercased()] { options[.documentType] = type }
+            text = try NSAttributedString(url: url, options: options, documentAttributes: &attrs)
         } catch {
             throw Failure(message: "That document couldn't be opened: \(error.localizedDescription)")
         }
+        // Printing one long view would leave each page holding its neighbours' lines, clipped out of
+        // sight, and they would be read twice.
+        if let pages = paginate(text) {
+            guard pages.write(to: out) else { throw Failure(message: "That document couldn't be laid out.") }
+            return
+        }
+        // Something that fits no page (a very tall picture): print it, repeats and all, rather than lose text.
         let width = paper.width - 2 * margin
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 100))
         view.isRichText = true
@@ -165,6 +214,36 @@ enum WebRendition {
         op.showsPrintPanel = false
         op.showsProgressPanel = false
         guard op.run() else { throw Failure(message: "That document couldn't be laid out.") }
+    }
+
+    /// Each page drawn from its own view holding only its own lines; nil if not everything fits.
+    @MainActor
+    private static func paginate(_ text: NSAttributedString) -> PDFDocument? {
+        let storage = NSTextStorage(attributedString: text)
+        let layout = NSLayoutManager()
+        storage.addLayoutManager(layout)
+        let size = NSSize(width: paper.width - 2 * margin, height: paper.height - 2 * margin)
+        let joined = PDFDocument()
+        var parts: [PDFDocument] = []                          // pages belong to these until written
+        var laid = 0
+        while laid < layout.numberOfGlyphs || joined.pageCount == 0 {
+            let container = NSTextContainer(size: size)
+            layout.addTextContainer(container)
+            let view = NSTextView(frame: NSRect(origin: .zero, size: paper), textContainer: container)
+            view.isVerticallyResizable = false
+            view.isHorizontallyResizable = false
+            view.textContainerInset = NSSize(width: margin, height: margin)
+            view.appearance = NSAppearance(named: .aqua)
+            let range = layout.glyphRange(for: container)
+            guard range.length > 0, let part = PDFDocument(data: view.dataWithPDF(inside: view.bounds)),
+                  let page = part.page(at: 0) else { return nil }
+            laid = NSMaxRange(range)
+            parts.append(part)
+            joined.insert(page, at: joined.pageCount)
+        }
+        // Written out in full while `parts` still holds the pages.
+        guard let data = withExtendedLifetime(parts, { joined.dataRepresentation() }) else { return nil }
+        return PDFDocument(data: data)
     }
 
     fileprivate static func printInfo(to out: URL) -> NSPrintInfo {
@@ -193,17 +272,24 @@ enum WebRendition {
 }
 
 /// An off-screen WebKit view that loads one HTML file and prints it to a PDF.
+///
+/// The file is someone else's, so it is only drawn: its scripts don't run, nothing is fetched from
+/// the network, and it can't go anywhere else (another file, or another app's link).
 @MainActor
 private final class WebPrinter: NSObject, WKNavigationDelegate {
     private var web: WKWebView!
     private var window: NSWindow!
     private var loaded: CheckedContinuation<Void, Error>?
     private var printed: CheckedContinuation<Bool, Never>?
+    private var mayLoad = false
 
     private func load(_ html: URL, readAccess: URL, width: CGFloat, inWindow: Bool) async throws {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
         cfg.preferences.shouldPrintBackgrounds = true
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = false     // ours still runs
+        let archive = html.pathExtension.lowercased() == "webarchive" ? try? Data(contentsOf: html) : nil
+        cfg.userContentController.add(try await Self.offline(archive: archive))
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: 1000), configuration: cfg)
         web.navigationDelegate = self
         // Printing wants the view in a window; this one is never shown. Slides are captured without
@@ -213,9 +299,16 @@ private final class WebPrinter: NSObject, WKNavigationDelegate {
             window.isReleasedWhenClosed = false
             window.contentView = web
         }
+        let timeout = Task { [weak self] in
+            try await Task.sleep(for: .seconds(60))
+            self?.web.stopLoading()
+            self?.settle(WebRendition.Failure(message: "That page took too long to lay out."))
+        }
+        defer { timeout.cancel() }
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             loaded = c
-            if html.pathExtension.lowercased() == "webarchive", let data = try? Data(contentsOf: html) {
+            mayLoad = true
+            if let data = archive {
                 web.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: html)
             } else {
                 web.loadFileURL(html, allowingReadAccessTo: readAccess)
@@ -227,14 +320,58 @@ private final class WebPrinter: NSObject, WKNavigationDelegate {
             contentWorld: .page)
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        loaded?.resume(); loaded = nil
+    /// Blocks every network address. A web archive carries its own pictures and styles under their
+    /// web addresses, so exactly those are let through (they come out of the file, not the network).
+    private static func offline(archive: Data?) async throws -> WKContentRuleList {
+        func rule(_ filter: String, _ action: String) -> [String: Any] {
+            ["trigger": ["url-filter": filter], "action": ["type": action]]
+        }
+        let block = ["^https?://", "^wss?://", "^ftp://"].map { rule($0, "block") }
+        var allow: [[String: Any]] = []
+        if let archive, let plist = try? PropertyListSerialization.propertyList(from: archive, format: nil) as? [String: Any],
+           let resources = plist["WebSubresources"] as? [[String: Any]] {
+            for case let url as String in resources.prefix(3000).map({ $0["WebResourceURL"] as Any })
+            where url.allSatisfy(\.isASCII) && url.lowercased().hasPrefix("http") {
+                var pattern = "^"
+                for c in url {
+                    if #".*+?()[]{}|^$\"#.contains(c) { pattern.append("\\") }
+                    pattern.append(c)
+                }
+                allow.append(rule(pattern + "$", "ignore-previous-rules"))
+            }
+        }
+        func compile(_ rules: [[String: Any]], _ id: String) async throws -> WKContentRuleList? {
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
+            return try await WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: id, encodedContentRuleList: json)
+        }
+        if !allow.isEmpty, let list = try? await compile(block + allow, "offline-archive") { return list }
+        guard let list = try await compile(block, "offline") else {     // no rules, no loading
+            throw WebRendition.Failure(message: "That page couldn't be laid out safely.")
+        }
+        return list
     }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loaded?.resume(throwing: error); loaded = nil
+
+    /// Only the file itself is loaded: no frames, redirects, or links that open other apps.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard mayLoad, action.targetFrame?.isMainFrame == true else { return .cancel }
+        mayLoad = false
+        return .allow
     }
+
+    private func settle(_ error: Error?) {
+        guard let c = loaded else { return }
+        loaded = nil
+        if let error { c.resume(throwing: error) } else { c.resume() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { settle(nil) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { settle(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loaded?.resume(throwing: error); loaded = nil
+        settle(error)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        settle(WebRendition.Failure(message: "That page couldn't be laid out."))
     }
 
     /// One page per slide, each exactly the slide (Quick Look's HTML draws every slide as a
@@ -263,7 +400,7 @@ private final class WebPrinter: NSObject, WKNavigationDelegate {
     }
 
     /// A flowing document, in Letter pages.
-    func pages(html: URL, readAccess: URL, to out: URL, css: String? = nil) async throws {
+    func pages(html: URL, readAccess: URL, to out: URL, css: String? = nil, fitWidth: Bool = false) async throws {
         // WebKit lays a printed page out 1.25× wider than the paper: the text column then matches a page's.
         try await load(html, readAccess: readAccess, width: 504 * 1.25, inWindow: true)
         if let css {
@@ -271,11 +408,25 @@ private final class WebPrinter: NSObject, WKNavigationDelegate {
                 "const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); return 1",
                 arguments: ["css": css], contentWorld: .page)
         }
-        try await printPages(to: out)
+        // Something wider than the page (a many-column sheet, a fixed-width web page) would be cut off:
+        // lay it out at its own width on a proportionally bigger page.
+        var wide: CGFloat?
+        if fitWidth, let w = (try? await web.callAsyncJavaScript(
+            "return document.documentElement.scrollWidth", contentWorld: .page)) as? Double,
+           w > Double(web.frame.width) + 1 {
+            wide = CGFloat(min(w, 6000))
+            web.setFrameSize(NSSize(width: wide!, height: web.frame.height))
+            window.setContentSize(web.frame.size)
+        }
+        try await printPages(to: out, contentWidth: wide)
     }
 
-    private func printPages(to out: URL) async throws {
+    private func printPages(to out: URL, contentWidth: CGFloat?) async throws {
         let info = WebRendition.printInfo(to: out)
+        if let contentWidth {
+            let width = max(612, contentWidth / 1.25 + 108)
+            info.paperSize = NSSize(width: width, height: width * 792 / 612)
+        }
         info.topMargin = 54; info.bottomMargin = 54; info.leftMargin = 54; info.rightMargin = 54
         let op = web.printOperation(with: info)
         op.showsPrintPanel = false

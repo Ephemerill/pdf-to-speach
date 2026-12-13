@@ -14,6 +14,8 @@ import hashlib
 import html
 import os
 import re
+import unicodedata
+import zipfile
 from typing import Callable
 
 import pymupdf as fitz
@@ -21,7 +23,7 @@ import pymupdf as fitz
 from .epub_text import LAYOUT, EpubError
 
 # Bump when the way renditions are made changes, so cached ones are rebuilt.
-RENDITION_VERSION = 1
+RENDITION_VERSION = 2
 
 # Laid out by MuPDF to the paperback page EPUBs get.
 REFLOW = {
@@ -42,6 +44,12 @@ def kind(path: str) -> str | None:
     """The label for a file this module reads ("MOBI", "Text", …), or None."""
     ext = os.path.splitext(path)[1].lower().lstrip(".")
     return REFLOW.get(ext) or FIXED.get(ext)
+
+
+def furniture(path: str) -> str:
+    """What `pdf_text.extract` should look for to skip in this file's layout."""
+    label = REFLOW.get(os.path.splitext(path)[1].lower().lstrip("."))
+    return "none" if label in ("Text", "Markdown") else "notes" if label else "print"
 
 
 def _signature(path: str) -> str:
@@ -65,7 +73,7 @@ pre { font-family: monospace; font-size: 0.85em; white-space: pre-wrap; }
 """
 
 
-def _decode(data: bytes) -> str:
+def _decode_bytes(data: bytes) -> str:
     encodings = ("utf-16", "utf-8-sig") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",)
     for enc in encodings:
         try:
@@ -73,6 +81,14 @@ def _decode(data: bytes) -> str:
         except UnicodeDecodeError:
             pass
     return data.decode("cp1252", errors="replace")
+
+
+def _decode(data: bytes) -> str:
+    """The file's text, made safe for MuPDF's HTML layout: it stops at a NUL, and garbles characters
+    beyond the Basic Multilingual Plane (math letters are folded to plain ones, emoji dropped)."""
+    text = _decode_bytes(data).replace("\x00", "")
+    return re.sub("[\U00010000-\U0010ffff]",
+                  lambda m: "".join(c for c in unicodedata.normalize("NFKC", m[0]) if c <= "\uffff"), text)
 
 
 def text_html(text: str, title: str) -> str:
@@ -93,7 +109,7 @@ def text_html(text: str, title: str) -> str:
 _MD_INLINE = [
     (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r""),                    # images: nothing to read
     (re.compile(r"\[([^\]]+)\]\([^)]*\)"), r"\1"),                   # links: their text
-    (re.compile(r"<(https?://[^>]+)>"), r"\1"),
+    (re.compile(r"&lt;(https?://.+?)&gt;"), r"\1"),
     (re.compile(r"`([^`]+)`"), r"<code>\1</code>"),
     (re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1"), r"<b>\2</b>"),
     (re.compile(r"(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])"), r"<i>\1</i>"),
@@ -114,7 +130,8 @@ def markdown_html(text: str, title: str) -> str:
     paragraphs, lists, quotes and code blocks. Markup characters are never read aloud."""
     text = text.replace("\r\n", "\n")
     # Front matter ("---\ntitle: …\n---") isn't part of the text.
-    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
+    # It starts with a "key:" line; a file that merely opens with a rule keeps its text.
+    text = re.sub(r"\A---\n(?=[A-Za-z_][\w-]*[ \t]*:).*?\n---\n", "", text, flags=re.S)
     out: list[str] = []
     para: list[str] = []
     in_code = False
@@ -208,8 +225,10 @@ def _open(path: str) -> fitz.Document:
         return fitz.open(stream=page.encode("utf-8"), filetype="html")
     if ext in ("azw", "azw3", "prc", "pdb"):
         return fitz.open(path, filetype="mobi")
-    if ext == "fbz":
-        return fitz.open(path, filetype="fb2")
+    if ext == "fbz":                       # a zipped FictionBook: MuPDF wants the book inside
+        with zipfile.ZipFile(path) as z:
+            inside = next(n for n in z.namelist() if n.lower().endswith(".fb2"))
+            return fitz.open(stream=z.read(inside), filetype="fb2")
     return fitz.open(path)
 
 

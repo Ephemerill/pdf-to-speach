@@ -89,7 +89,7 @@ enum DocumentKind: Equatable, Sendable {
         "docx": .word, "doc": .word, "docm": .word, "dotx": .word, "dot": .word,
         "pptx": .slides, "ppt": .slides, "pptm": .slides, "ppsx": .slides, "pps": .slides, "potx": .slides,
         "xlsx": .spreadsheet, "xls": .spreadsheet, "xlsm": .spreadsheet,
-        "rtf": .richText, "rtfd": .richText, "odt": .richText, "wpd": .richText, "wordml": .richText,
+        "rtf": .richText, "rtfd": .richText, "odt": .richText, "wordml": .richText,
         "html": .webPage, "htm": .webPage, "xhtml": .webPage, "webarchive": .webPage,
         // iPhone photos: MuPDF doesn't read HEIC, ImageIO does.
         "heic": .picture, "heif": .picture,

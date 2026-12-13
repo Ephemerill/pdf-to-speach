@@ -451,9 +451,15 @@ final class ReaderTextView: NSTextView {
             while hi < text.length - 1 && !isSpace(hi + 1) { hi += 1 }
             range = NSRange(location: lo, length: hi - lo + 1)
         }
+        return Self.speakable(text.substring(with: range))
+    }
+
+    /// `text` as a word to look up: without the punctuation around it or a possessive, and no longer
+    /// than a few words.
+    static func speakable(_ text: String) -> String? {
         let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols)
             .subtracting(CharacterSet(charactersIn: "ʾʿ'’-"))
-        var phrase = text.substring(with: range).trimmingCharacters(in: trim)
+        var phrase = text.trimmingCharacters(in: trim)
         phrase = phrase.replacingOccurrences(of: "’s", with: "").replacingOccurrences(of: "'s", with: "")
         let words = phrase.split(whereSeparator: \.isWhitespace)
         guard !words.isEmpty, words.count <= 4, phrase.count <= 60 else { return nil }

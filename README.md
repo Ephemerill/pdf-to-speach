@@ -82,7 +82,8 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
      slide at the slide's size, with its pictures and backgrounds; Letter pages for documents. On
      slides, small print at the bottom is read, not taken for footnotes.
    - *RTF, RTFD, OpenDocument text* are paginated by the text system, as TextEdit prints them;
-     *web pages saved to disk* (`.html`, `.webarchive`) are printed by WebKit.
+     *web pages saved to disk* (`.html`, `.webarchive`) are printed by WebKit, only drawn: their
+     scripts don't run and nothing is fetched from the network. (Office previews are drawn the same way.)
    - *Kindle books without DRM* (`.mobi .azw3`), *FictionBook*, *XPS*, *comic archives*, *plain
      text* and *Markdown* (headings become chapters, markup is never read aloud) are laid out by
      MuPDF in the engine.

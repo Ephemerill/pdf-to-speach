@@ -59,6 +59,7 @@ struct DocumentPDFView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ReaderPDFView {
         let v = ReaderPDFView()
+        v.delegate = context.coordinator
         v.autoScales = true
         v.displayMode = .singlePageContinuous
         v.displaysPageBreaks = true
@@ -94,7 +95,12 @@ struct DocumentPDFView: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, @preconcurrency PDFViewDelegate {
+        /// A link inside someone else's document opens only if it is an ordinary web or mail address.
+        func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
+            if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
+        }
+
         weak var pdfView: ReaderPDFView?
         var url: URL?
         var timeline: Timeline?
@@ -236,9 +242,33 @@ final class ReaderPDFView: PDFView {
         // A click, not a drag selecting text.
         guard hypot(end.x - start.x, end.y - start.y) < 4, currentSelection?.string?.isEmpty ?? true else { return }
         let p = convert(start, from: nil)
-        guard let page = page(for: p, nearest: false) else { return }
-        let char = page.characterIndex(at: convert(p, to: page))
-        if char >= 0 { onClick?(page, char) }
+        guard let page = page(for: p, nearest: false), let word = page.selectionForWord(at: convert(p, to: page)),
+              word.numberOfTextRanges(on: page) > 0 else { return }
+        // A text range counts as `page.string` does; `characterIndex(at:)` leaves out the line breaks.
+        onClick?(page, word.range(at: 0, on: page).location)
+    }
+
+    /// Right-click offers to fix how the word under the pointer (or the selected words) is spoken,
+    /// as in the text view.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        let p = convert(event.locationInWindow, from: nil)
+        guard let page = page(for: p, nearest: false) else { return menu }
+        let at = convert(p, to: page)
+        let selected = currentSelection.flatMap { $0.bounds(for: page).contains(at) ? $0 : nil }
+        guard let raw = (selected ?? page.selectionForWord(at: at))?.string,
+              let phrase = ReaderTextView.speakable(raw) else { return menu }
+        let item = NSMenuItem(title: "Fix Pronunciation of “\(phrase)”…", action: #selector(fixPronunciation(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = phrase
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func fixPronunciation(_ sender: NSMenuItem) {
+        guard let phrase = sender.representedObject as? String else { return }
+        MainActor.assumeIsolated { AppModel.shared.fixPronunciation(phrase) }
     }
 
     override func scrollWheel(with event: NSEvent) {

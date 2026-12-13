@@ -172,7 +172,10 @@ class Engine:
         cache = req.get("cache_dir") or os.path.join(os.path.expanduser("~/Library/Caches"), "Narrate", "Books")
         extra = {"format": "pdf"}
         if req.get("rendition"):
-            doc = pdf_text.extract(req["rendition"], progress=progress, slides=bool(req.get("slides")))
+            slides = bool(req.get("slides"))
+            furniture = {"Spreadsheet": "none", "Word": "notes", "Document": "notes",
+                         "Web Page": "notes"}.get(req.get("format"), "print")
+            doc = pdf_text.extract(req["rendition"], progress=progress, slides=slides, furniture=furniture)
             doc.name, doc.path = os.path.basename(path.rstrip("/")), path
             extra = {"format": req.get("format") or "document", "pdf": req["rendition"]}
         elif epub_text.is_epub(path):
@@ -181,7 +184,7 @@ class Engine:
             extra = {"format": "epub", "pdf": r.rendition, "title": r.title}
         elif formats.kind(path) and not path.lower().endswith(".pdf"):
             pdf = formats.rendition(path, cache, progress=progress)
-            doc = pdf_text.extract(pdf, progress=progress)
+            doc = pdf_text.extract(pdf, progress=progress, furniture=formats.furniture(path))
             doc.name, doc.path = os.path.basename(path), path
             extra = {"format": formats.kind(path), "pdf": pdf}
         else:
