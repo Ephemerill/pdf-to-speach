@@ -23,7 +23,7 @@ import pymupdf as fitz
 from .epub_text import LAYOUT, EpubError
 
 # Bump when the way renditions are made changes, so cached ones are rebuilt.
-RENDITION_VERSION = 2
+RENDITION_VERSION = 3
 
 # Laid out by MuPDF to the paperback page EPUBs get.
 REFLOW = {
@@ -130,8 +130,8 @@ def markdown_html(text: str, title: str) -> str:
     paragraphs, lists, quotes and code blocks. Markup characters are never read aloud."""
     text = text.replace("\r\n", "\n")
     # Front matter ("---\ntitle: …\n---") isn't part of the text.
-    # It starts with a "key:" line; a file that merely opens with a rule keeps its text.
-    text = re.sub(r"\A---\n(?=[A-Za-z_][\w-]*[ \t]*:).*?\n---\n", "", text, flags=re.S)
+    # It starts with a "key:" line (after any comments); a file that merely opens with a rule keeps its text.
+    text = re.sub(r"\A---\n(?=(?:#[^\n]*\n)*[^\s:#][^:\n]*:(?:\s|$)).*?\n---\n", "", text, flags=re.S)
     out: list[str] = []
     para: list[str] = []
     in_code = False

@@ -46,7 +46,7 @@ enum WebRendition {
     }
 
     /// Bump when renditions are made differently, so cached ones are rebuilt.
-    private static let version = 4
+    private static let version = 5
     /// US Letter with ¾" margins, for documents (slides keep their own size).
     private static let paper = NSSize(width: 612, height: 792)
     private static let margin: CGFloat = 54
@@ -87,14 +87,14 @@ enum WebRendition {
                 } else {
                     // Quick Look's page is taller than a printed one, which left a blank page behind.
                     try await WebPrinter().pages(html: preview, readAccess: folder, to: tmp,
-                                                 css: "body > div { min-height: 0 !important; }")
+                                                 css: "body > div { min-height: 0 !important; overflow: visible !important; }")
                 }
             }
         case .webPage:
             progress("Laying out the page…")
             // Scripts are off, so hide the "please turn on JavaScript" notices pages keep for that.
             try await WebPrinter().pages(html: url, readAccess: url.deletingLastPathComponent(), to: tmp,
-                                         css: "noscript { display: none !important; }", fitWidth: true)
+                                         css: "noscript { display: none !important; } pre { white-space: pre-wrap !important; }")
         case .richText:
             progress("Laying out the pages…")
             try printText(url, to: tmp)
@@ -166,7 +166,8 @@ enum WebRendition {
             guard let data = try? Data(contentsOf: part), let doc = PDFDocument(data: data) else { continue }
             // An empty sheet would only add a blank page.
             let text = (doc.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.isEmpty && !(joined.pageCount == 0 && i == sheets.count - 1) { continue }
+            let pictured = (try? String(contentsOf: sheet, encoding: .utf8))?.contains("<img") ?? false
+            if text.isEmpty && !pictured && !(joined.pageCount == 0 && i == sheets.count - 1) { continue }
             parts.append(doc)
             for p in 0..<doc.pageCount {
                 if let page = doc.page(at: p) { joined.insert(page, at: joined.pageCount) }
@@ -242,8 +243,22 @@ enum WebRendition {
             joined.insert(page, at: joined.pageCount)
         }
         // Written out in full while `parts` still holds the pages.
-        guard let data = withExtendedLifetime(parts, { joined.dataRepresentation() }) else { return nil }
-        return PDFDocument(data: data)
+        guard let data = withExtendedLifetime(parts, { joined.dataRepresentation() }),
+              let written = PDFDocument(data: data), holds(written.string ?? "", text.string) else { return nil }
+        return written
+    }
+
+    /// Whether every letter and digit of `text` can be found on the pages (a table row taller than the
+    /// room left can be cut off without the layout saying so).
+    private static func holds(_ pages: String, _ text: String) -> Bool {
+        func counts(_ s: String) -> [Unicode.Scalar: Int] {
+            var n: [Unicode.Scalar: Int] = [:]
+            for c in s.precomposedStringWithCompatibilityMapping.lowercased().unicodeScalars
+            where CharacterSet.alphanumerics.contains(c) { n[c, default: 0] += 1 }
+            return n
+        }
+        let found = counts(pages)
+        return counts(text).allSatisfy { found[$0.key, default: 0] >= $0.value }
     }
 
     fileprivate static func printInfo(to out: URL) -> NSPrintInfo {
@@ -314,30 +329,56 @@ private final class WebPrinter: NSObject, WKNavigationDelegate {
                 web.loadFileURL(html, allowingReadAccessTo: readAccess)
             }
         }
-        // The pictures, decoded, so none is missing from the PDF.
-        _ = try? await web.callAsyncJavaScript(
-            "await Promise.all([...document.images].map(i => i.decode().catch(() => 0))); return 1",
-            contentWorld: .page)
+        // The pictures, decoded, so none is missing from the PDF. A "lazy" one far down the page is
+        // never fetched off screen, and waiting for it would never end.
+        await run("""
+            for (const i of document.images) i.loading = 'eager';
+            await Promise.all([...document.images].map(i => i.decode().catch(() => 0))); return 1
+            """)
+    }
+
+    /// One of our own scripts (the page's never run), given up on after `seconds`.
+    @discardableResult
+    private func run(_ script: String, _ arguments: [String: Any] = [:], seconds: Double = 20) async -> Any? {
+        await withCheckedContinuation { (c: CheckedContinuation<Any?, Never>) in
+            var answered = false
+            func answer(_ value: Any?) {
+                if !answered { answered = true; c.resume(returning: value) }
+            }
+            web.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { answer(try? $0.get()) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                answer(nil)
+            }
+        }
     }
 
     /// Blocks every network address. A web archive carries its own pictures and styles under their
     /// web addresses, so exactly those are let through (they come out of the file, not the network).
     private static func offline(archive: Data?) async throws -> WKContentRuleList {
-        func rule(_ filter: String, _ action: String) -> [String: Any] {
-            ["trigger": ["url-filter": filter], "action": ["type": action]]
+        func rule(_ filter: String, _ action: String, only types: [String]? = nil) -> [String: Any] {
+            var trigger: [String: Any] = ["url-filter": filter]
+            trigger["resource-type"] = types
+            return ["trigger": trigger, "action": ["type": action]]
         }
         let block = ["^https?://", "^wss?://", "^ftp://"].map { rule($0, "block") }
+        // Not every kind of request is answered from the archive (a preconnect goes out), so only these.
+        let drawn = ["image", "style-sheet", "font", "media", "svg-document"]
         var allow: [[String: Any]] = []
         if let archive, let plist = try? PropertyListSerialization.propertyList(from: archive, format: nil) as? [String: Any],
            let resources = plist["WebSubresources"] as? [[String: Any]] {
+            var seen: Set<String> = [], length = 0
             for case let url as String in resources.prefix(3000).map({ $0["WebResourceURL"] as Any })
-            where url.allSatisfy(\.isASCII) && url.lowercased().hasPrefix("http") {
+            where url.utf8.count <= 2000 && url.allSatisfy(\.isASCII) && url.lowercased().hasPrefix("http") {
+                // A crafted archive must not be able to make this list huge.
+                guard length < 300_000, seen.insert(url).inserted else { continue }
+                length += url.utf8.count
                 var pattern = "^"
                 for c in url {
                     if #".*+?()[]{}|^$\"#.contains(c) { pattern.append("\\") }
                     pattern.append(c)
                 }
-                allow.append(rule(pattern + "$", "ignore-previous-rules"))
+                allow.append(rule(pattern + "$", "ignore-previous-rules", only: drawn))
             }
         }
         func compile(_ rules: [[String: Any]], _ id: String) async throws -> WKContentRuleList? {
@@ -378,10 +419,10 @@ private final class WebPrinter: NSObject, WKNavigationDelegate {
     /// `div.slide` of the presentation's size).
     func slides(html: URL, readAccess: URL, to out: URL) async throws {
         try await load(html, readAccess: readAccess, width: 1000, inWindow: false)
-        let rects = try await web.callAsyncJavaScript("""
+        let rects = await run("""
             return [...document.querySelectorAll('div.slide')].map(d => {
                 const r = d.getBoundingClientRect(); return [r.left + scrollX, r.top + scrollY, r.width, r.height] })
-            """, contentWorld: .page) as? [[Double]] ?? []
+            """) as? [[Double]] ?? []
         guard !rects.isEmpty else {
             // Not slides after all: print it as a document.
             return try await pages(html: html, readAccess: readAccess, to: out)
@@ -404,15 +445,17 @@ private final class WebPrinter: NSObject, WKNavigationDelegate {
         // WebKit lays a printed page out 1.25× wider than the paper: the text column then matches a page's.
         try await load(html, readAccess: readAccess, width: 504 * 1.25, inWindow: true)
         if let css {
-            _ = try? await web.callAsyncJavaScript(
-                "const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); return 1",
-                arguments: ["css": css], contentWorld: .page)
+            await run("const s = document.createElement('style'); s.textContent = css; document.head.appendChild(s); return 1",
+                      ["css": css])
+        }
+        // Some 4,000 pages: past that it is a broken or hostile file, and printing it takes minutes.
+        if let height = await run("return document.documentElement.scrollHeight") as? Double, height > 3_500_000 {
+            throw WebRendition.Failure(message: "That document is too long to lay out. Save it as a PDF and drop that here.")
         }
         // Something wider than the page (a many-column sheet, a fixed-width web page) would be cut off:
         // lay it out at its own width on a proportionally bigger page.
         var wide: CGFloat?
-        if fitWidth, let w = (try? await web.callAsyncJavaScript(
-            "return document.documentElement.scrollWidth", contentWorld: .page)) as? Double,
+        if fitWidth, let w = await run("return document.documentElement.scrollWidth") as? Double,
            w > Double(web.frame.width) + 1 {
             wide = CGFloat(min(w, 6000))
             web.setFrameSize(NSSize(width: wide!, height: web.frame.height))
