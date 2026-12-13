@@ -85,7 +85,7 @@ private struct SourceSlot: View {
                 .font(.system(size: 30, weight: .light))
                 .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
             VStack(spacing: 4) {
-                Text("Drop a PDF, EPUB or link here").font(.title3.weight(.semibold))
+                Text("Drop a document or link here").font(.title3.weight(.semibold))
                 if model.library.items.isEmpty {
                     Text("or an audiobook Narrate made, to pick up where you left off")
                         .font(.callout).foregroundStyle(.secondary)
@@ -99,6 +99,7 @@ private struct SourceSlot: View {
             HStack(spacing: 8) {
                 Button { model.chooseFile() } label: { Label("Open File…", systemImage: "folder") }
                     .buttonStyle(.borderedProminent)
+                    .help("PDF, EPUB, Word, PowerPoint, Excel, RTF, text, Markdown, Kindle (DRM-free), web pages and pictures (⌘O)")
                 Button { pasteLink() } label: { Label("Paste Link", systemImage: "link") }
                     .help("Reads the link on the clipboard, or lets you type one in")
                 Button { pasteText() } label: { Label("Paste Text", systemImage: "doc.on.clipboard") }
@@ -155,7 +156,7 @@ private struct DocumentHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: doc.isEPUB ? "book.closed.fill" : doc.isPDF ? "doc.text.fill" : (doc.method != nil ? "globe" : "text.alignleft"))
+            Image(systemName: doc.isPDF ? (doc.kind?.symbol ?? "doc.text.fill") : (doc.method != nil ? "globe" : "text.alignleft"))
                 .font(.system(size: 22)).foregroundStyle(.secondary).frame(width: 30)
             VStack(alignment: .leading, spacing: 3) {
                 Text(doc.name).font(.headline).lineLimit(2)
@@ -184,7 +185,9 @@ private struct DocumentHeader: View {
         let minutes = Double(doc.words) / (165 * model.speed) / Double(model.player.rate)
         var parts: [String] = []
         if doc.isPDF {
-            parts.append(doc.isEverythingSelected ? "\(doc.pages) pages" : "\(doc.selection.count) of \(doc.pages) pages")
+            let unit = doc.pagedNoun == "slides" ? "slide" : "page"
+            let total = "\(doc.pages) \(unit)\(doc.pages == 1 ? "" : "s")"
+            parts.append(doc.isEverythingSelected ? total : "\(doc.selection.count) of \(total)")
         } else if let m = doc.method {
             parts.append("Web page via \(m)")
         } else {
@@ -479,7 +482,10 @@ private struct PagesChip: View {
     /// "All 42 pages", "Kingdom and Church", "3 chapters", "Pages 10–30".
     private var summary: String {
         if doc.selection.isEmpty { return "No pages" }
-        if doc.isEverythingSelected { return "All \(doc.pages) pages" }
+        if doc.isEverythingSelected {
+            let unit = doc.pagedNoun == "slides" ? "slide" : "page"
+            return doc.pages == 1 ? "1 \(unit)" : "All \(doc.pages) \(unit)s"
+        }
         let whole = doc.outline.filter { doc.isSelected($0) }
         let top = whole.filter { e in !whole.contains { o in o.id != e.id && o.level < e.level && o.pages.contains(e.first) && o.pages.contains(e.last) } }
         var covered = IndexSet()
@@ -527,7 +533,7 @@ private struct PagesPopover: View {
                     .onSubmit { model.applyRanges() }
                     .help("Page ranges to narrate, separated by commas. Press Return to apply; leave empty for the whole file.")
                 Button { model.openPagePicker() } label: { Label("Choose Pages…", systemImage: "doc.text.magnifyingglass") }
-                    .help("Flip through the \(doc.isEPUB ? "book" : "PDF") and mark the pages to narrate (⇧⌘P)")
+                    .help("Flip through the \(doc.pagedNoun) and mark the pages to narrate (⇧⌘P)")
             }
 
             if !doc.isEverythingSelected, !doc.selection.isEmpty {

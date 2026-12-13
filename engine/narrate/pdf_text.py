@@ -573,9 +573,11 @@ def _note_rule(page: fitz.Page, half: tuple[float, float] | None = None,
 
 
 def _classify(pages: list[list[_Block]], rules: list[float | None], heights: list[float],
-              halves: list[bool] | None = None) -> None:
+              halves: list[bool] | None = None, slides: bool = False) -> None:
     """Fill in each block's kind (see the comment at the top of this section). `halves` marks the
-    entries of `pages` that are one book page of a spread, where book furniture is looked for too."""
+    entries of `pages` that are one book page of a spread, where book furniture is looked for too.
+    On `slides` small print at the bottom is part of the slide, not a footnote, and a line repeated on
+    every slide is a footer only if it sits in the margin."""
     sizes: Counter = Counter()
     for page in pages:
         for b in page:
@@ -612,7 +614,7 @@ def _classify(pages: list[list[_Block]], rules: list[float | None], heights: lis
                 b.kind = "header"
             elif in_margin and len(b.full) < 100 and margin_counts[key(b.full)] >= 2 and _NUMBERED_HEAD.search(b.full):
                 b.kind = "header"                      # "142 JOURNAL…" on even pages, "…TRADE 143" on odd ones
-            elif n >= 4 and len(b.full) < 120 and exact_counts[b.full] >= max(3, n * 0.4):
+            elif not slides and n >= 4 and len(b.full) < 120 and exact_counts[b.full] >= max(3, n * 0.4):
                 b.kind = "header"
 
     for page, h, half in zip(pages, heights, halves or [False] * n):
@@ -629,6 +631,8 @@ def _classify(pages: list[list[_Block]], rules: list[float | None], heights: lis
                 break
         return run[::-1]
 
+    if slides:
+        return
     note_sizes: Counter = Counter()
     for page, rule, h in zip(pages, rules, heights):
         if rule is not None:
@@ -762,7 +766,8 @@ def _book_furniture(page: list[_Block], h: float) -> None:
 # ------------------------------------------------------------------ extraction
 
 def extract(path: str, first_page: int | None = None, last_page: int | None = None,
-            progress: Callable[[str], None] | None = None, with_outline: bool = True) -> Document:
+            progress: Callable[[str], None] | None = None, with_outline: bool = True,
+            slides: bool = False) -> Document:
     doc = fitz.open(path)
     total = doc.page_count
     start = max(1, first_page or 1)
@@ -834,7 +839,7 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     for pno, lines in heading_lines.items():
         if lines:
             heading_lines[pno] = [(size, bold, glyphs.fix(t)) for size, bold, t in lines]
-    _classify(pages, rules, heights, halves)
+    _classify(pages, rules, heights, halves, slides)
 
     # Tables, figure axes and math soup are never worth reading; page numbers fail that test but are
     # kept in the literal reading.

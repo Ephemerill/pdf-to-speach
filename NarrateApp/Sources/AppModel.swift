@@ -13,7 +13,7 @@ final class AppModel {
     static let shared = AppModel()
 
     enum Source: String, CaseIterable, Identifiable {
-        case pdf = "PDF", text = "Text", link = "Link"     // .pdf: any file with pages, PDF or EPUB
+        case pdf = "PDF", text = "Text", link = "Link"     // .pdf: any file with pages (see DocumentKind)
         var id: String { rawValue }
     }
 
@@ -187,7 +187,7 @@ final class AppModel {
                 if (try? fm.removeItem(at: f)) != nil { removed += 1 }
             }
         }
-        if removed > 0 { log.info("pruned \(removed) laid-out EPUBs from the cache") }
+        if removed > 0 { log.info("pruned \(removed) laid-out books and documents from the cache") }
     }
 
     /// The embedded Python runtime and engine script (overridable for development runs outside the bundle).
@@ -211,7 +211,7 @@ final class AppModel {
         Self.removeStaleChunkFolders()
         browser.onDownloadedPDF = { [weak self] file in
             self?.showToast("Saved the \(file.pathExtension.uppercased()) to Downloads.", isError: false)
-            self?.openPDF(file)
+            self?.openPDF(file, kind: DocumentKind(url: file) ?? .pdf)
         }
         Task { await bootstrap() }
     }
@@ -305,7 +305,7 @@ final class AppModel {
         log.info("open: \(urls.map(\.lastPathComponent).joined(separator: ", "), privacy: .public) status=\(String(describing: self.status), privacy: .public)")
         showLibrary = false                     // what was opened comes to the front (a text-only sidecar reopens it)
         // Files opened from Finder before the engine is up (e.g. double-clicking a PDF at launch): wait for it.
-        if !engineUp, urls.contains(where: { ["pdf", "epub"].contains($0.pathExtension.lowercased()) }) {
+        if !engineUp, urls.contains(where: { DocumentKind(url: $0) != nil }) {
             pendingOpen = urls
             return
         }
@@ -316,16 +316,20 @@ final class AppModel {
         }
         for url in urls {
             let ext = url.pathExtension.lowercased()
-            if ext == "pdf" || ext == "epub" { openPDF(url); return }
             if url.lastPathComponent.lowercased().hasSuffix(".narrate.json") { reopen(sidecar: url); return }
+            if let kind = DocumentKind(url: url) { openPDF(url, kind: kind); return }
             if ["mp3", "m4a", "wav"].contains(ext) {
                 let sidecar = url.deletingPathExtension().appendingPathExtension("narrate.json")
                 if FileManager.default.fileExists(atPath: sidecar.path) { reopen(sidecar: sidecar); return }
             }
         }
-        let kindle = urls.contains { ["mobi", "azw", "azw3", "kfx"].contains($0.pathExtension.lowercased()) }
-        showToast(kindle ? "Kindle books can't be read — Narrate reads PDFs and DRM-free EPUBs."
-                         : "Drop a PDF, an EPUB, a link, or an audiobook Narrate made earlier.", isError: true)
+        let ext = urls.first?.pathExtension.lowercased() ?? ""
+        let message = switch ext {
+        case "kfx": "Kindle books from the Kindle app are copy-protected, so they can't be read aloud."
+        case "key", "pages", "numbers": "Export it from \(ext == "key" ? "Keynote" : ext == "pages" ? "Pages" : "Numbers") as a PDF or PowerPoint/Word file, then drop that here."
+        default: "Drop \(DocumentKind.summary), a link, or an audiobook Narrate made earlier."
+        }
+        showToast(message, isError: true)
     }
 
     /// A new document arrived while the reader was showing an earlier audiobook: go back to the
@@ -345,36 +349,45 @@ final class AppModel {
         let panel = NSOpenPanel()
         // Apple Books keeps EPUBs as folders ("org.idpf.epub-folder"); they show as files here when that
         // type is known, and are opened like any EPUB.
-        let epubFolder = UTType("org.idpf.epub-folder").map { [$0] } ?? []
-        panel.allowedContentTypes = [.pdf, .epub] + epubFolder + [.mp3, .wav, UTType(filenameExtension: "m4a") ?? .audio, .json]
-        panel.message = "Choose a PDF or EPUB, or an audiobook Narrate made earlier"
+        panel.allowedContentTypes = DocumentKind.contentTypes + [.mp3, .wav, UTType(filenameExtension: "m4a") ?? .audio, .json]
+        panel.message = "Choose a document — PDF, EPUB, Word, PowerPoint, text… — or an audiobook Narrate made earlier"
         if panel.runModal() == .OK, let url = panel.url { open([url]) }
     }
 
     /// Read the whole file once — every page's text plus its chapters — then let the user pick pages.
-    /// An EPUB is laid out into pages first (the engine keeps that layout as a PDF in the cache), and
-    /// from then on is handled exactly like a PDF.
-    func openPDF(_ url: URL) {
+    /// Anything but a PDF is laid out into pages first, as a PDF kept in the cache (by the engine, or
+    /// for Office documents and web pages by `WebRendition`), and from then on is handled exactly
+    /// like a PDF.
+    func openPDF(_ url: URL, kind: DocumentKind = .pdf) {
         guard !isExtracting, leaveReader() else { return }
         isExtracting = true
         extractLabel = "Reading \(url.lastPathComponent)…"
         source = .pdf
-        let isEPUB = url.pathExtension.lowercased() == "epub"
         let engine = engine
         Task {
             defer { isExtracting = false }
             do {
+                // Office documents and web pages are laid out here (the engine has no WebKit).
+                var rendition: String? = nil, slides = false
+                if case .web(let source) = kind {
+                    rendition = try await WebRendition.make(url, source: source, cacheDir: Self.booksCacheDir) { label in
+                        self.extractLabel = label
+                    }.path
+                    slides = source == .slides
+                }
+                let label = kind.label
                 // The reply is every page's text: turning it into Swift strings and counting its words
                 // takes the better part of a second on a long book, so that happens off the main thread.
                 let read = try await Task.detached(priority: .userInitiated) {
-                    let r = try await engine.call("extract", ["path": url.path, "cache_dir": Self.booksCacheDir.path]) { p in
+                    var request: Engine.JSON = ["path": url.path, "cache_dir": Self.booksCacheDir.path]
+                    if let rendition { request["rendition"] = rendition; request["slides"] = slides; request["format"] = label }
+                    let r = try await engine.call("extract", request) { p in
                         if let label = p["label"] as? String { Task { @MainActor in self.extractLabel = label } }
                     }
                     return Self.document(fromExtract: r, url: url)
                 }.value
-                let kind = isEPUB ? "EPUB" : "PDF"
                 guard let (doc, scanned) = read else {
-                    showToast("No readable text found in that \(kind).", isError: true); return
+                    showToast("No readable text found in that \(kind.noun).", isError: true); return
                 }
                 setDocument(doc)
                 if !scanned.isEmpty, let pdf = doc.pdfPath { readPictures(path: pdf, pages: scanned) }
@@ -386,9 +399,9 @@ final class AppModel {
                     showToast("Found \(n) chapters — tick the ones you want, or choose pages.", isError: false)
                 }
             } catch {
-                // The engine's EPUB errors are already sentences ("This EPUB is copy-protected…").
+                // The engine's and the layout's errors are already sentences ("This EPUB is copy-protected…").
                 let message = error.localizedDescription
-                showToast(isEPUB && message.hasSuffix(".") ? message : "Couldn't read that \(isEPUB ? "EPUB" : "PDF"): \(message)",
+                showToast(kind != .pdf && message.hasSuffix(".") ? message : "Couldn't read that \(kind.noun): \(message)",
                           isError: true)
             }
         }
@@ -409,11 +422,11 @@ final class AppModel {
             OutlineEntry(id: i, title: e["title"] as? String ?? "Untitled", level: e["level"] as? Int ?? 1,
                          first: e["first"] as? Int ?? 1, last: e["last"] as? Int ?? 1)
         }
-        let isEPUB = r["format"] as? String == "epub"
+        let format = switch r["format"] as? String ?? "pdf" { case "pdf": "PDF"; case "epub": "EPUB"; case let f: f }
         let doc = SourceDocument(pdfName: r["name"] as? String ?? url.lastPathComponent, path: url.path,
                                  pageBlocks: blocks, allBlocks: allBlocks, outline: outline,
                                  outlineSource: r["outline_source"] as? String ?? "none",
-                                 format: isEPUB ? "EPUB" : "PDF", pdfPath: r["pdf"] as? String ?? url.path)
+                                 format: format, pdfPath: r["pdf"] as? String ?? url.path)
         return (doc, scanned)
     }
 
@@ -532,7 +545,7 @@ final class AppModel {
                     // Opening it counts as playing it, for the policy.
                     if library.item(id) != nil { library.touch(id) } else { library.record(sidecar: sidecar, narration: n) }
                 }
-                if announce { showToast("Reopened an audiobook Narrate made earlier. Drop a PDF or EPUB to make a new one.", isError: false) }
+                if announce { showToast("Reopened an audiobook Narrate made earlier. Drop a document to make a new one.", isError: false) }
             } catch let error as CocoaError where error.code == .fileNoSuchFile && inLibrary {
                 // The sidecar is there but its audio isn't: the policy removed it. The Library can make it again.
                 let title = library.item(id)?.title ?? Library.stem(of: id, voice: "")
@@ -652,8 +665,9 @@ final class AppModel {
             do {
                 switch try await browser.load(url) {
                 case .pdf(let file):
-                    showToast("That link is \(file.pathExtension.lowercased() == "epub" ? "an EPUB" : "a PDF") — saved it to Downloads.", isError: false)
-                    openPDF(file)
+                    let kind = DocumentKind(url: file) ?? .pdf
+                    showToast("That link is \(kind == .pdf ? "a PDF" : kind.label == "EPUB" ? "an EPUB" : "a \(kind.noun)") — saved it to Downloads.", isError: false)
+                    openPDF(file, kind: kind)
                 case .page:
                     captureLabel = "Reading article…"
                     await browser.settle()
@@ -871,7 +885,9 @@ final class AppModel {
         let pages = doc.isPDF && !doc.isEverythingSelected ? SourceDocument.pagesLabel(doc.selection) : nil
         if let pages { stem += " (\(pages))" }
         let link = source == .link ? (browser.webView.url?.absoluteString ?? linkText) : nil
-        let info = Narration.Info(pages: pages, source: doc.path ?? link, created: Library.iso(Date()))
+        let info = Narration.Info(pages: pages, source: doc.path ?? link, created: Library.iso(Date()),
+                                  document: doc.isPDF ? doc.pdfPath : nil,
+                                  selection: doc.isPDF && !doc.isEverythingSelected ? SourceDocument.rangesText(doc.selection) : nil)
         // Same whitespace normalisation as the engine, so word counts line up chunk for chunk.
         let paragraphs = doc.paragraphs
             .map { $0.replacing(regex: #"\s+"#, with: " ").trimmingCharacters(in: .whitespaces) }
@@ -903,8 +919,11 @@ final class AppModel {
             "title": s.title, "voice_name": label,
         ]
         if let info = s.info {
-            request["info"] = ["pages": info.pages ?? NSNull(), "source": info.source ?? NSNull(),
-                               "created": info.created ?? NSNull()] as [String: Any]
+            var dict: [String: Any] = ["pages": info.pages ?? NSNull(), "source": info.source ?? NSNull(),
+                                       "created": info.created ?? NSNull()]
+            if let d = info.document { dict["document"] = d }
+            if let sel = info.selection { dict["selection"] = sel }
+            request["info"] = dict
         }
         Task {
             let outcome: Result<Narration, Error>
@@ -1270,10 +1289,33 @@ final class AppModel {
         player.onTick = { [weak self] in self?.switchTick(); self?.notePlayback() }
         player.load(t)
         timeline = t
+        readerDocument = Self.readerDocument(pdf: script?.pdf, info: script?.info ?? narration?.info)
         search.attach(t)
         showReader = true
         lastPlayTouch = Date()                  // opening it counted already
         player.play()
+    }
+
+    /// The document the reader can show as it really looks, with the spoken word marked on the page.
+    /// nil for pasted text and web articles, and for an old audiobook whose file is gone.
+    private(set) var readerDocument: ReaderDocument?
+
+    private static func readerDocument(pdf: PDFExtract?, info: Narration.Info?) -> ReaderDocument? {
+        let fm = FileManager.default
+        if let pdf, fm.fileExists(atPath: pdf.path) { return ReaderDocument(path: pdf.path, pages: pdf.pages) }
+        guard let info else { return nil }
+        let everything = IndexSet(integersIn: 1...100_000)       // clipped to the real page count when used
+        let pages = info.selection.flatMap { SourceDocument.parseRanges($0, pages: 100_000) } ?? everything
+        if let d = info.document, fm.fileExists(atPath: d) {
+            // A rendition in the cache counts as used, so the cache keeps it.
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: d)
+            return ReaderDocument(path: d, pages: pages)
+        }
+        // Audiobooks from before 2.8 only know the file: fine when it's a PDF read whole.
+        if let src = info.source, src.lowercased().hasSuffix(".pdf"), info.pages == nil, fm.fileExists(atPath: src) {
+            return ReaderDocument(path: src, pages: everything)
+        }
+        return nil
     }
 
     func jumpParagraph(_ delta: Int) {
@@ -1303,6 +1345,7 @@ final class AppModel {
         voiceSwitch = nil
         showReader = false
         timeline = nil
+        readerDocument = nil
         search.attach(nil)
         narration = nil
         lastNarration = nil

@@ -118,8 +118,18 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
 
     // MARK: PDFs and EPUBs — save the file and hand it to the app instead of showing it in the web view.
 
-    /// What the download in progress is: "pdf" or "epub".
+    /// What the download in progress is: its file extension ("pdf", "epub", "pptx"…).
     @ObservationIgnored private var downloadExtension = "pdf"
+
+    private static let officeTypes: [String: String] = [
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+        "application/msword": "doc",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+        "application/vnd.ms-powerpoint": "ppt",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+        "application/vnd.ms-excel": "xls",
+        "application/rtf": "rtf",
+    ]
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         guard navigationResponse.isForMainFrame else { return .allow }
@@ -128,6 +138,11 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
         if mime == "application/pdf" { downloadExtension = "pdf"; return .download }
         // EPUBs are often served as a generic download; the address gives them away.
         if mime == "application/epub+zip" || (ext == "epub" && !mime.hasPrefix("text/")) { downloadExtension = "epub"; return .download }
+        // Word, PowerPoint and Excel files (course slides, handouts): by their type, or by the address.
+        if let office = Self.officeTypes[mime] { downloadExtension = office; return .download }
+        if DocumentKind.webTypes[ext] != nil, !["html", "htm", "xhtml"].contains(ext), !mime.hasPrefix("text/html") {
+            downloadExtension = ext; return .download
+        }
         return .allow
     }
 

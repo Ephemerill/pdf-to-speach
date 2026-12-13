@@ -47,14 +47,23 @@ struct OutlineEntry: Identifiable, Equatable {
 struct SourceDocument: Equatable {
     var name: String
     var path: String?          // nil for pasted / captured text
-    var pages: Int             // 0 when not a PDF or EPUB
+    var pages: Int             // 0 when not a file with pages
     var method: String?        // how a web capture got its text
-    /// "PDF" or "EPUB" for a paged document.
+    /// "PDF", "EPUB", "Slides", "Word"… for a paged document (see DocumentKind).
     var format = "PDF"
-    /// The PDF the pages are shown and copied from: the file itself, or for an EPUB the engine's
+    /// The PDF the pages are shown and copied from: the file itself, or for anything else the
     /// laid-out rendition of it (in Caches). Page numbers are this file's.
     var pdfPath: String?
     var isEPUB: Bool { format == "EPUB" }
+    /// What kind of file it is, by its name; nil for pasted text and web captures.
+    var kind: DocumentKind? { path.flatMap { DocumentKind(url: URL(fileURLWithPath: $0)) } }
+    /// "PDF", "book", "slides"… — what the page picker is said to flip through.
+    var pagedNoun: String {
+        guard let kind else { return "PDF" }
+        if kind.isBook { return "book" }
+        if case .web(.slides) = kind { return "slides" }
+        return kind == .pdf ? "PDF" : "pages"
+    }
 
     /// Pasted / captured text, already in paragraphs.
     private var text: [String] = []
@@ -339,6 +348,11 @@ struct Narration: Codable, Equatable, Identifiable {
         var pages: String? = nil        // "pp. 12–14"; nil for a whole document, pasted text or a link
         var source: String? = nil       // the PDF's path or the page's address
         var created: String? = nil      // ISO 8601, UTC
+        /// The PDF the reader shows as the original document: the file itself, or the laid-out
+        /// rendition of an EPUB, slides, a Word file… (in Caches, so it may be gone later). Added in 2.8.
+        var document: String? = nil
+        /// The pages that were read, "6-13, 24-50" (absent: all of them). Added in 2.8.
+        var selection: String? = nil
     }
 
     var id: String { path }

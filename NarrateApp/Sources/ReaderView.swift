@@ -3,6 +3,7 @@ import SwiftUI
 struct ReaderView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("speedReading") private var speedReading = false
+    @AppStorage("documentView") private var documentView = false
     let timeline: Timeline
     @State private var sizes = FileSizes()
 
@@ -10,11 +11,16 @@ struct ReaderView: View {
     // views that show it (the text, the scrubber, speed reading) re-run with it, not the toolbar,
     // title and overlays.
     var body: some View {
-        ReaderText(timeline: timeline, covered: speedReading, onPlayerKey: handle)
-        // Speed reading sits over the text rather than replacing it, so switching back finds the
-        // page where the narration is, without laying the book out again.
+        let original = documentView && !speedReading ? model.readerDocument : nil
+        ReaderText(timeline: timeline, covered: speedReading || original != nil, onPlayerKey: handle)
+        // Speed reading and the original document sit over the text rather than replacing it, so
+        // switching back finds the page where the narration is, without laying the book out again.
+        .overlay {
+            if let original { DocumentReadView(timeline: timeline, document: original, onPlayerKey: handle).transition(.opacity) }
+        }
         .overlay { if speedReading { SpeedReadView(timeline: timeline).transition(.opacity) } }
         .animation(.easeInOut(duration: 0.2), value: speedReading)
+        .animation(.easeInOut(duration: 0.2), value: original)
         .overlay(alignment: .bottom) { PlayerBar(timeline: timeline) }
         .overlay(alignment: .topTrailing) {
             if model.search.isPresented {
@@ -188,6 +194,7 @@ struct PlayerBar: View {
                     }
                     .help("You can listen while the rest is generated. Skipping ahead generates that part next.")
                 }
+                DocumentViewToggle()
                 SpeedReadingToggle()
                 SpeedButton()
             }
@@ -293,10 +300,11 @@ struct ReadyTrack: View {
 /// speed, since the two are used together: speed reading is what makes 2–3× followable.
 struct SpeedReadingToggle: View {
     @AppStorage("speedReading") private var on = false
+    @AppStorage("documentView") private var documentView = false
     @State private var hovering = false
 
     var body: some View {
-        Button { on.toggle() } label: {
+        Button { on.toggle(); if on { documentView = false } } label: {
             Image(systemName: "viewfinder")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(on ? Color.accentColor : .primary)
@@ -311,5 +319,39 @@ struct SpeedReadingToggle: View {
         .help(on ? "Back to the full text (⌘R)" : "Speed reading: one word at a time, in step with the voice (⌘R)")
         .accessibilityLabel("Speed reading")
         .accessibilityValue(on ? "On" : "Off")
+    }
+}
+
+/// Shows the document as it really looks — the PDF's pages, an EPUB's, the slides — with the spoken
+/// word highlighted on the page, instead of the plain read-along text.
+struct DocumentViewToggle: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("documentView") private var on = false
+    @AppStorage("speedReading") private var speedReading = false
+    @State private var hovering = false
+
+    var body: some View {
+        let available = model.readerDocument != nil
+        let active = on && available && !speedReading
+        Button {
+            if active { on = false } else { on = true; speedReading = false }
+        } label: {
+            Image(systemName: "doc.richtext")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(active ? Color.accentColor : .primary)
+                .frame(width: 30, height: 26)
+                .background(Color.primary.opacity(active ? 0.1 : hovering && available ? 0.06 : 0), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!available)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .keyboardShortcut("d", modifiers: .command)
+        .help(!available ? "The original document is only there for files (not pasted text or web articles) that are still on this Mac"
+              : active ? "Back to the read-along text (⌘D)"
+              : "Original document: the real pages, with the spoken word highlighted (⌘D)")
+        .accessibilityLabel("Original document")
+        .accessibilityValue(active ? "On" : "Off")
     }
 }
