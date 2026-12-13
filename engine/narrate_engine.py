@@ -44,8 +44,11 @@ _out_lock = threading.Lock()
 
 def send(msg: dict) -> None:
     with _out_lock:
-        _proto.write(json.dumps(msg, ensure_ascii=False) + "\n")
-        _proto.flush()
+        try:
+            _proto.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            _proto.flush()
+        except (OSError, ValueError):
+            pass        # the app is gone; raising here would kill the thread. The stdin loop sees it and exits.
 
 
 # -- chunk cache ------------------------------------------------------------
@@ -113,7 +116,8 @@ class Engine:
         self.cancelled: set = set()   # ids cancelled before their turn came
         self.priority = 0        # chunk index the listener wants next (see op_narrate)
         self.last_failure = ""   # why the last chunk failed to synthesize, for the give-up message
-        threading.Thread(target=self._worker, daemon=True).start()
+        self.worker = threading.Thread(target=self._worker, daemon=True)
+        self.worker.start()
 
     # -- job plumbing -------------------------------------------------------
     def _worker(self) -> None:
@@ -408,7 +412,11 @@ class Engine:
             except queue.Empty:
                 break
         self.jobs.put(None)
-        self.jobs.join()
+        # A job deep in one long step may not notice the cancel. Don't linger for it: every file it
+        # writes appears whole or not at all.
+        self.worker.join(timeout=5)
+        if self.worker.is_alive():
+            os._exit(0)
 
 
 if __name__ == "__main__":
