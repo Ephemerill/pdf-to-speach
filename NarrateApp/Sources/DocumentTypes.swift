@@ -81,7 +81,7 @@ enum DocumentKind: Equatable, Sendable {
         "xps": "XPS", "oxps": "XPS", "cbz": "Comic", "cbr": "Comic", "svg": "SVG",
         "txt": "Text", "text": "Text", "md": "Markdown", "markdown": "Markdown",
         "png": "Image", "jpg": "Image", "jpeg": "Image", "gif": "Image", "bmp": "Image", "tif": "Image",
-        "tiff": "Image", "webp": "Image", "jp2": "Image", "psd": "Image",
+        "tiff": "Image", "jp2": "Image", "psd": "Image",
     ]
 
     /// Laid out here (see WebRendition).
@@ -91,8 +91,8 @@ enum DocumentKind: Equatable, Sendable {
         "xlsx": .spreadsheet, "xls": .spreadsheet, "xlsm": .spreadsheet,
         "rtf": .richText, "rtfd": .richText, "odt": .richText, "wordml": .richText,
         "html": .webPage, "htm": .webPage, "xhtml": .webPage, "webarchive": .webPage,
-        // iPhone photos: MuPDF doesn't read HEIC, ImageIO does.
-        "heic": .picture, "heif": .picture,
+        // iPhone photos and WebP: MuPDF reads neither, ImageIO does.
+        "heic": .picture, "heif": .picture, "webp": .picture,
     ]
 
     /// The types the Open panel accepts (besides Narrate's own audiobooks).

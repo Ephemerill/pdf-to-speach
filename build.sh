@@ -146,6 +146,8 @@ echo -n "APPL????" > "$CONTENTS/PkgInfo"
 rsync -a --exclude "__pycache__" engine/ "$RES/engine/"
 cp "$BUILD/default.metallib" "$RES/default.metallib"
 rsync -a --exclude ".deps-ok" "$PYDIR/" "$RES/python/"
+# pip's command-line scripts name this Mac's build folder and can't run anywhere else; nothing uses them.
+{ grep -rlIF -- "$PWD" "$RES/python/bin" || true; } | while IFS= read -r f; do rm -f "$f"; done
 
 if [[ ! -f "$BUILD/AppIcon.icns" ]] || [[ NarrateApp/Resources/make-icon.swift -nt "$BUILD/AppIcon.icns" ]]; then
   echo "▸ Rendering app icon…"

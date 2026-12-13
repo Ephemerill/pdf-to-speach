@@ -11,7 +11,7 @@ runs on your machine. No accounts, no API keys, nothing leaves the Mac.
   16 curated English voices (US/UK, graded by quality) with instant samples.
 - **OCR:** macOS Vision — reads page scans (JSTOR's reader), screenshots, anything on screen.
 - **Output:** MP3 (default), M4A or WAV, kept in Fenrir's own folder
-  (`~/Library/Application Support/Narrate/Audiobooks`, cleared once a book has gone 30 days unopened)
+  (`~/Library/Application Support/Narrate/Audiobooks`, cleared once a book has gone 14 days unopened, adjustable in Settings)
   with a `.narrate.json` sidecar (text + word timings). Export either one to keep it; drop the
   exported audio (with its JSON beside it) back on the app later to resume read-along.
 

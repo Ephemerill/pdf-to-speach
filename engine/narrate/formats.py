@@ -232,6 +232,23 @@ def _open(path: str) -> fitz.Document:
     return fitz.open(path)
 
 
+def _kindle_encrypted(path: str) -> bool:
+    """A Mobipocket or Kindle file whose text is encrypted. MuPDF reads those as noise without
+    complaining, so ask the file: the first record's encryption field is 0 in a book without DRM."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(82)
+            if head.startswith(b"\xeaDRMION"):          # the newer Kindle format, protected
+                return True
+            # Only BOOKMOBI: an old PalmDoc (TEXtREAd) keeps the reading position in that field.
+            if len(head) < 82 or head[60:68] != b"BOOKMOBI":
+                return False
+            f.seek(int.from_bytes(head[78:82], "big") + 12)
+            return int.from_bytes(f.read(2), "big") != 0
+    except OSError:
+        return False
+
+
 def rendition(path: str, cache_dir: str, progress: Callable[[str], None] | None = None) -> str:
     """The file laid out as a PDF in the cache (made once, then reused while the file is unchanged)."""
     os.makedirs(cache_dir, exist_ok=True)
@@ -240,6 +257,8 @@ def rendition(path: str, cache_dir: str, progress: Callable[[str], None] | None 
         os.utime(out)                              # recently used: kept by the app's cache pruning
         return out
     label = kind(path) or "file"
+    if _kindle_encrypted(path):
+        raise EpubError("That book is copy-protected (DRM), so it can't be read aloud.")
     if progress:
         progress("Laying out the pages…")
     try:

@@ -41,6 +41,7 @@ final class Engine: @unchecked Sendable {
         env["NARRATE_MODEL_DIR"] = modelDir.path
         env["PYTHONNOUSERSITE"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["ORT_DISABLE_TELEMETRY"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         process.environment = env
