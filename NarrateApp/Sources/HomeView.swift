@@ -87,7 +87,7 @@ private struct SourceSlot: View {
             VStack(spacing: 4) {
                 Text("Drop a PDF, EPUB or link here").font(.title3.weight(.semibold))
                 if model.library.items.isEmpty {
-                    Text("or an audiobook Narrate made, to pick up where you left off")
+                    Text("or an audiobook Fenrir made, to pick up where you left off")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     // "Library" is a link that opens it.
@@ -236,7 +236,7 @@ private struct LinkEntry: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!hasLink || model.isCapturing)
             }
-            Text("Narrate pulls out just the article. Behind a login (JSTOR, a library proxy)? Open it in the browser, sign in, get the article on screen, then Capture Page Text.")
+            Text("Fenrir pulls out just the article. Behind a login (JSTOR, a library proxy)? Open it in the browser, sign in, get the article on screen, then Capture Page Text.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Open in Browser…") { model.openLink() }.disabled(!hasLink || model.isCapturing)

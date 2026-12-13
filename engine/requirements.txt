@@ -3,3 +3,9 @@ onnxruntime>=1.20
 pymupdf>=1.25
 soundfile>=0.13
 numpy>=2.0
+# Pronunciation: misaki is the grapheme-to-phoneme converter Kokoro was trained on (0.7.4 is the
+# newest that supports Python 3.13). spaCy's small English model tags parts of speech for it.
+misaki==0.7.4
+num2words>=0.5.13
+spacy>=3.8,<3.9
+en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl

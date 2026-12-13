@@ -1,4 +1,6 @@
-# Narrate
+# Fenrir
+
+*(Formerly Narrate. The app is named after its deep, steady narrator voice.)*
 
 Turn PDFs, EPUBs, pasted text, web articles, or papers behind a login (JSTOR, university proxies…) into
 audiobooks — and read along with word-by-word highlighting. A native Mac app; everything
@@ -15,8 +17,8 @@ runs on your machine. No accounts, no API keys, nothing leaves the Mac.
 
 ## Install
 
-**[Download Narrate.dmg](https://github.com/Ephemerill/pdf-to-speach/releases/latest/download/Narrate.dmg)**
-(all versions: [Releases](https://github.com/Ephemerill/pdf-to-speach/releases)), open it, drag **Narrate** onto **Applications**. Done — the
+**[Download Fenrir.dmg](https://github.com/Ephemerill/pdf-to-speach/releases/latest/download/Fenrir.dmg)**
+(all versions: [Releases](https://github.com/Ephemerill/pdf-to-speach/releases)), open it, drag **Fenrir** onto **Applications**. Done — the
 app is self-contained (a Swift/SwiftUI front end with a relocatable Python runtime and the Kokoro
 engine embedded in the bundle); nobody needs Python installed.
 
@@ -30,9 +32,9 @@ Since 2.5 releases are signed with a Developer ID and notarized, so the DMG open
 ## Build
 
 ```sh
-./build.sh            # → dist/Narrate.app           (what you run while developing)
+./build.sh            # → dist/Fenrir.app            (what you run while developing)
 ./build.sh --swift    #   rebuild just the Swift side (seconds)
-./build.sh --dmg      # → dist/Narrate-2.0-arm64.dmg  (what you give to people)
+./build.sh --dmg      # → dist/Fenrir-2.0-arm64.dmg   (what you give to people)
 ```
 
 Needs Xcode (or the Command Line Tools) for `swiftc`; there is no Xcode project, the script compiles
@@ -48,7 +50,7 @@ into `build/` (cached afterwards).
 ```
 
 `release.sh` builds with the Developer ID, notarizes and staples the app and the DMG, EdDSA-signs the
-update zip, creates the GitHub Release (`Narrate.dmg`, `Narrate.zip`) and adds the update to
+update zip, creates the GitHub Release (`Fenrir.dmg`, a `Narrate.dmg` copy for old links, `Fenrir.zip`) and adds the update to
 `appcast.xml` on the `gh-pages` branch, which GitHub Pages serves at the app's `SUFeedURL`. One-time
 setup on the release Mac: the *Developer ID Application* certificate in the keychain,
 `xcrun notarytool store-credentials narrate --apple-id … --team-id 86L5N846P4`, and the Sparkle key
@@ -89,7 +91,7 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    once in the background and cached. Under the orb, **Read** chooses the chapters or pages and
    **Footnotes** whether page numbers, running heads, footnotes and note marks are skipped (the
    default, detected from the page layout). **Generate Audiobook** (⌘↩) starts it.
-   Reading speed, file format and update checks are in *Narrate ▸ Settings…* (⌘,); 1× MP3 by default.
+   Reading speed, file format and update checks are in *Fenrir ▸ Settings…* (⌘,); 1× MP3 by default.
    Only want a chapter or two as a file, not read aloud? With some pages chosen, **Save as PDF…** in
    the *Read* popover (or *File ▸ Save Pages as PDF…*, ⇧⌘S) writes just those pages as a new PDF,
    with bookmarks for the chapters in it — before narrating, or from *Export* in the reader while it runs.
@@ -110,13 +112,18 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    (⇧⌘E) saves the MP3 anywhere — e.g. iCloud Drive for the Files app. *Export Read-Along Data (JSON)…*
    saves the text and word timings.
 8. Updates come through [Sparkle](https://sparkle-project.org): Narrate checks the appcast once a
-   day (toggle under *Options*) and offers the update with its release notes; *Narrate ▸ Check for
+   day (toggle under *Options*) and offers the update with its release notes; *Fenrir ▸ Check for
    Updates…* checks right away.
+9. **Pronunciation.** Scholarly shorthand is read in full ("pp. 12–15", "Deut 20:16–18",
+   "Henry VIII"). For a word the voice gets wrong, open *Edit ▸ Pronunciations…* (⇧⌘R) or right-click
+   it in the reader and type how it sounds ("YAH-way"). The **Biblical Pack** tab of the same window
+   has a switch for about 18,000 Bible, theology and church-history pronunciations; your own words still win.
+   With the pack on, a printed chapter start ("2:1") is read as "Chapter 2".
 
 ## Layout
 
 ```
-build.sh                        builds dist/Narrate.app (Swift + embedded Python + icon + signing)
+build.sh                        builds dist/Fenrir.app (Swift + embedded Python + icon + signing)
 NarrateApp/Sources/
   NarrateApp.swift              app entry, windows, menu commands, Finder open-with
   AppModel.swift                all state: setup, documents, generation, reader

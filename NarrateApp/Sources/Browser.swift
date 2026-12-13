@@ -177,7 +177,7 @@ struct WebViewRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
 
-/// The "Narrate Browser" window: address bar, the page, and a Capture button.
+/// The "Fenrir Browser" window: address bar, the page, and a Capture button.
 struct BrowserWindow: View {
     @Environment(AppModel.self) private var model
 
@@ -218,7 +218,7 @@ struct BrowserWindow: View {
                     .disabled(model.isCapturing)
                 }
             }
-            .navigationTitle(browser.pageTitle.isEmpty ? "Narrate Browser" : browser.pageTitle)
+            .navigationTitle(browser.pageTitle.isEmpty ? "Fenrir Browser" : browser.pageTitle)
             .navigationSubtitle("Sign in if needed, get the article on screen, then Capture")
             .onAppear { browser.isOpen = true }
             .onDisappear { browser.isOpen = false }

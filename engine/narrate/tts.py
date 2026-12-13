@@ -16,6 +16,8 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
+from . import pronounce
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The app sets NARRATE_MODEL_DIR (~/Library/Application Support/Narrate/models); fall back to ./models for dev runs.
 MODEL_DIR = os.environ.get("NARRATE_MODEL_DIR") or os.path.join(ROOT, "models")
@@ -161,6 +163,16 @@ def _espeak_config():
     return EspeakConfig(lib_path=espeakng_loader.get_library_path(), data_path=short)
 
 
+def _espeak_paths() -> tuple[str, str] | None:
+    """(library, data folder) for espeak-ng, at a path short enough for it (see `_espeak_config`)."""
+    try:
+        import espeakng_loader
+    except ImportError:
+        return None
+    cfg = _espeak_config()
+    return espeakng_loader.get_library_path(), (cfg.data_path if cfg else espeakng_loader.get_data_path())
+
+
 class Engine:
     """Kokoro: the standard voices. Fast (≈5× real time) with exact word timings."""
     sample_rate = SAMPLE_RATE
@@ -168,6 +180,11 @@ class Engine:
     def __init__(self) -> None:
         self._kokoro = None
         self._lock = threading.Lock()
+        self._g2ps: dict[bool, pronounce.G2P] = {}
+        # The app keeps the user's pronunciation list next to the models folder.
+        self.lexicon = pronounce.Lexicon(os.path.join(os.path.dirname(MODEL_DIR), "pronunciations.json"))
+        self.packs = {name: pronounce.Pack(os.path.join(os.path.dirname(__file__), "packs", f"{name}.tsv"))
+                      for name in ("biblical",)}
 
     def _get(self):
         with self._lock:
@@ -184,60 +201,110 @@ class Engine:
 
     def warm_up(self) -> None:
         self._get()
+        self.g2p("am_fenrir").load()                 # spaCy + the pronunciation dictionary, ~1 s
 
-    def synth(self, text: str, voice_id: str, speed: float = 1.0) -> np.ndarray:
-        v = VOICE_BY_ID[voice_id]
-        audio, _ = self._get().create(text, voice=v.id, speed=speed, lang=v.lang)
-        return audio.astype(np.float32)
+    # -- pronunciation -------------------------------------------------------
 
-    def synth_timed(self, text: str, voice_id: str, speed: float = 1.0) -> tuple[np.ndarray, list[Word]]:
-        """Audio plus one (word, start, end) per whitespace-separated word of `text`."""
+    def g2p(self, voice_id: str) -> "pronounce.G2P":
+        """The grapheme-to-phoneme converter for a voice's accent (made on first use)."""
+        british = VOICE_BY_ID[voice_id].accent == "UK" if voice_id in VOICE_BY_ID else False
+        with self._lock:
+            g = self._g2ps.get(british)
+            if g is None:
+                g = self._g2ps[british] = pronounce.G2P(british, _espeak_paths())
+        return g
+
+    def refresh_lexicon(self) -> None:
+        self.lexicon.refresh(self.g2p("am_fenrir"))
+
+    def pronunciation_key(self, text: str) -> str:
+        """Everything besides the text itself that decides how `text` is spoken, for cache keys."""
+        self.refresh_lexicon()
+        pack = self.pack()
+        return f"{pronounce.VERSION}|{self.lexicon.signature(text)}|{pack.signature(text) if pack else ''}"
+
+    def pack(self, names=None) -> "pronounce.Pack | None":
+        """The word pack that is switched on (or named), loaded; None when there is none."""
+        for name in (self.lexicon.packs if names is None else names):
+            if name in self.packs:
+                return self.packs[name].load()
+        return None
+
+    def phonemes(self, words: list[str], voice_id: str, lexicon=None) -> list[str]:
+        """Phonemes for each whitespace-separated word (several spoken words, or "")."""
+        if lexicon is None:
+            self.refresh_lexicon()
+            lexicon = self.lexicon
+        return pronounce.word_phonemes(words, self.g2p(voice_id), lexicon, self.pack(lexicon.packs))
+
+    # -- synthesis -------------------------------------------------------------
+
+    def synth(self, text: str, voice_id: str, speed: float = 1.0, lexicon=None) -> np.ndarray:
+        return self.synth_timed(text, voice_id, speed, lexicon)[0]
+
+    def synth_timed(self, text: str, voice_id: str, speed: float = 1.0,
+                    lexicon=None) -> tuple[np.ndarray, list[Word]]:
+        """Audio plus one (word, start, end) per whitespace-separated word of `text`.
+
+        The phonemes are made here, word by word (see `pronounce`), and handed to Kokoro as phonemes,
+        so every phoneme Kokoro times is known to belong to one text word."""
         v = VOICE_BY_ID[voice_id]
         words = text.split()
-        try:
-            audio, _, timings = self._get().create_timed(text, voice=v.id, speed=speed, lang=v.lang)
-        except ValueError as e:
-            if "no phonemes" not in str(e):
-                raise
+        per_word = self.phonemes(words, voice_id, lexicon)
+        kokoro = self._get()
+        vocab = kokoro.tokenizer.vocab
+        chars: list[str] = []
+        owner: list[int] = []
+        for wi, ps in enumerate(per_word):
+            ps = "".join(c for c in " ".join(ps.split()) if c in vocab)
+            if not ps.strip():
+                continue
+            if chars:
+                chars.append(" "); owner.append(-1)
+            for c in ps:
+                chars.append(c); owner.append(-1 if c == " " else wi)
+        full = "".join(chars)
+        if not any(c not in pronounce._PUNCT_PHONEMES for c in full):
             # Nothing speakable ("• • •", a row of symbols): a short beat of silence is the right reading.
-            audio, timings = np.zeros(int(SAMPLE_RATE * max(0.3, 0.1 * len(words))), np.float32), []
+            audio = np.zeros(int(SAMPLE_RATE * max(0.3, 0.1 * len(words))), np.float32)
+            return audio, self._even(words, len(audio) / SAMPLE_RATE)
+        audio, _, timings = kokoro.create_timed(full, voice=v.id, speed=speed, is_phonemes=True)
         audio = audio.astype(np.float32)
-        # Group phoneme timings into spoken words (separated by space phonemes).
-        spoken: list[tuple[float, float]] = []
-        cur: list = []
+        if not timings:
+            total = len(audio) / SAMPLE_RATE
+            return audio, self._even(words, total)
+        # Walk Kokoro's phoneme timings along our phoneme string. Kokoro may drop the spaces where it
+        # split a long chunk into batches, and the very last phoneme, so match characters, not indices.
+        first = [None] * len(words)
+        last = [None] * len(words)
+        p = 0
         for t in timings:
-            if t.phoneme == " ":
-                if cur:
-                    spoken.append((cur[0].start, cur[-1].end)); cur = []
-            else:
-                cur.append(t)
-        if cur:
-            spoken.append((cur[0].start, cur[-1].end))
-        total = len(audio) / SAMPLE_RATE
-        if not spoken:
-            step = total / max(1, len(words))
-            return audio, [Word(w, i * step, (i + 1) * step) for i, w in enumerate(words)]
-        # Text words and spoken words usually line up 1:1. When they don't (numbers, symbols and
-        # abbreviations expand to several spoken words) distribute spoken words by estimated weight.
+            while p < len(full) and full[p] != t.phoneme:
+                p += 1
+            if p >= len(full):
+                break
+            wi = owner[p]
+            p += 1
+            if wi < 0 or t.phoneme in pronounce._PUNCT_PHONEMES:
+                continue
+            if first[wi] is None:
+                first[wi] = t.start
+            last[wi] = t.end
         out: list[Word] = []
-        n, m = len(words), len(spoken)
-        if n == m:
-            bounds = list(range(n + 1))
-        else:
-            weights = [max(1, sum(c.isdigit() for c in w) + (2 if any(c in "$%€£" for c in w) else 0)) for w in words]
-            total_w = sum(weights)
-            cum = 0.0
-            bounds = [0]
-            for wt in weights:
-                cum += wt
-                bounds.append(min(m, round(cum / total_w * m)))
+        prev_end = 0.0
         for i, w in enumerate(words):
-            j, j_next = bounds[i], max(bounds[i], bounds[i + 1])
-            j = min(j, m - 1)
-            start = spoken[j][0]
-            end = spoken[min(m, j_next) - 1][1] if j_next > j else spoken[j][1]
+            if first[i] is None:                      # punctuation, a symbol: no time of its own
+                start = end = prev_end
+            else:
+                start, end = first[i], last[i]
             out.append(Word(w, start, max(end, start + 0.05)))
+            prev_end = max(prev_end, end)
         return audio, out
+
+    @staticmethod
+    def _even(words: list[str], total: float) -> list[Word]:
+        step = total / max(1, len(words))
+        return [Word(w, i * step, (i + 1) * step) for i, w in enumerate(words)]
 
     def sample(self, voice_id: str, speed: float = 1.0) -> np.ndarray:
         return self.synth(SAMPLE_TEXT.format(name=VOICE_BY_ID[voice_id].name), voice_id, speed)

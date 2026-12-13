@@ -34,23 +34,24 @@ NOTES="release-notes/$VERSION.md"
 gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 && { echo "$TAG is already released."; exit 1; }
 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null || { echo "No notary profile '$NOTARY_PROFILE'."; exit 1; }
 
-echo "▸ Building Narrate $VERSION ($BUILD_NUMBER), signed + notarized…"
+echo "▸ Building Fenrir $VERSION ($BUILD_NUMBER), signed + notarized…"
 ./build.sh --dmg
-spctl --assess --type execute -vv dist/Narrate.app
-DMG="dist/Narrate-$VERSION-arm64.dmg"
+spctl --assess --type execute -vv dist/Fenrir.app
+DMG="dist/Fenrir-$VERSION-arm64.dmg"
 spctl --assess --type open --context context:primary-signature -vv "$DMG"
 
 echo "▸ Update archive…"
-rm -f dist/Narrate.zip
-ditto -c -k --sequesterRsrc --keepParent dist/Narrate.app dist/Narrate.zip
+rm -f dist/Fenrir.zip
+ditto -c -k --sequesterRsrc --keepParent dist/Fenrir.app dist/Fenrir.zip
 SPARKLE_BIN=$(ls -d build/sparkle-*/bin | tail -1)
-ED=$("$SPARKLE_BIN/sign_update" --account narrate dist/Narrate.zip)       # sparkle:edSignature="…" length="…"
-cp "$DMG" dist/Narrate.dmg                                                  # stable name for the README's "latest" link
+ED=$("$SPARKLE_BIN/sign_update" --account narrate dist/Fenrir.zip)       # sparkle:edSignature="…" length="…"
+cp "$DMG" dist/Fenrir.dmg                                                  # stable name for the README's "latest" link
+cp "$DMG" dist/Narrate.dmg                                                 # the app was called Narrate: old links keep working
 
 echo "▸ GitHub release $TAG…"
 git push origin HEAD
-gh release create "$TAG" "$DMG" dist/Narrate.dmg dist/Narrate.zip --repo "$REPO" --target "$(git rev-parse HEAD)" \
-  --title "Narrate $TAG" --notes-file "$NOTES"
+gh release create "$TAG" "$DMG" dist/Fenrir.dmg dist/Narrate.dmg dist/Fenrir.zip --repo "$REPO" --target "$(git rev-parse HEAD)" \
+  --title "Fenrir $TAG" --notes-file "$NOTES"
 
 echo "▸ Appcast…"
 WT=build/gh-pages
@@ -63,7 +64,7 @@ else
   (cd "$WT" && git checkout --orphan gh-pages && git rm -rfq . && git clean -fdq)
 fi
 /usr/bin/python3 - "$WT/appcast.xml" "$VERSION" "$BUILD_NUMBER" "$MIN_OS" "$NOTES" "$ED" \
-  "https://github.com/$REPO/releases/download/$TAG/Narrate.zip" "$PAGES" <<'PY'
+  "https://github.com/$REPO/releases/download/$TAG/Fenrir.zip" "$PAGES" <<'PY'
 import html, os, re, sys
 from email.utils import formatdate
 path, version, build, min_os, notes_path, ed, url, pages = sys.argv[1:]
@@ -85,7 +86,7 @@ def md_to_html(md: str) -> str:
     return "\n".join(out)
 
 item = f"""    <item>
-      <title>Narrate {version}</title>
+      <title>Fenrir {version}</title>
       <pubDate>{formatdate(usegmt=True)}</pubDate>
       <sparkle:version>{build}</sparkle:version>
       <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
@@ -103,9 +104,9 @@ else:
     feed = f"""<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
   <channel>
-    <title>Narrate</title>
+    <title>Fenrir</title>
     <link>{pages}/appcast.xml</link>
-    <description>Updates for Narrate</description>
+    <description>Updates for Fenrir</description>
     <language>en</language>
 {item}  </channel>
 </rss>
@@ -113,12 +114,12 @@ else:
 open(path, "w").write(feed)
 PY
 cat > "$WT/index.html" <<HTML
-<!doctype html><meta charset="utf-8"><title>Narrate</title>
+<!doctype html><meta charset="utf-8"><title>Fenrir</title>
 <meta http-equiv="refresh" content="0; url=https://github.com/$REPO/releases/latest">
-<p>Narrate's update feed lives here (<a href="appcast.xml">appcast.xml</a>). Downloads: <a href="https://github.com/$REPO/releases/latest">latest release</a>.</p>
+<p>Fenrir's update feed lives here (<a href="appcast.xml">appcast.xml</a>). Downloads: <a href="https://github.com/$REPO/releases/latest">latest release</a>.</p>
 HTML
 touch "$WT/.nojekyll"
-(cd "$WT" && git add -A && git commit -qm "Appcast: Narrate $VERSION" && git push -q origin gh-pages)
+(cd "$WT" && git add -A && git commit -qm "Appcast: Fenrir $VERSION" && git push -q origin gh-pages)
 git worktree remove --force "$WT"
 
 # First release through Pages: switch Pages on for the branch.
@@ -126,5 +127,5 @@ gh api "repos/$REPO/pages" >/dev/null 2>&1 || \
   gh api -X POST "repos/$REPO/pages" -f "source[branch]=gh-pages" -f "source[path]=/" >/dev/null 2>&1 || \
   gh api "repos/$REPO/pages" >/dev/null   # the POST can succeed yet trip gh's JSON parsing
 
-echo "✓ Narrate $VERSION released: https://github.com/$REPO/releases/tag/$TAG"
+echo "✓ Fenrir $VERSION released: https://github.com/$REPO/releases/tag/$TAG"
 echo "  Appcast: $PAGES/appcast.xml (Pages can take a minute to publish)"

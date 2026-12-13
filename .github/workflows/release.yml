@@ -28,5 +28,5 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Narrate-dmg
+          name: Fenrir-dmg
           path: dist/*.dmg

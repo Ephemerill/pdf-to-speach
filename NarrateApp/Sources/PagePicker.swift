@@ -55,7 +55,7 @@ struct PagePickerWindow: View {
             }
         } else {
             ContentUnavailableView("No book open", systemImage: "doc.text",
-                                   description: Text("Drop a PDF or EPUB on the Narrate window, then choose pages here."))
+                                   description: Text("Drop a PDF or EPUB on the Fenrir window, then choose pages here."))
                 .frame(minWidth: 600, minHeight: 400)
         }
     }

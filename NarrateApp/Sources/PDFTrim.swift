@@ -44,7 +44,7 @@ enum PDFTrim {
 
         var attrs = src.documentAttributes ?? [:]
         attrs[PDFDocumentAttribute.titleAttribute] = (dest.lastPathComponent as NSString).deletingPathExtension
-        attrs[PDFDocumentAttribute.creatorAttribute] = "Narrate"
+        attrs[PDFDocumentAttribute.creatorAttribute] = "Fenrir"
         out.documentAttributes = attrs
 
         // Write next to the destination and move into place, so a failed write never leaves half a file.
