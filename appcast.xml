@@ -6,6 +6,43 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Fenrir 2.7.9</title>
+      <pubDate>Sun, 13 Dec 2026 03:15:13 GMT</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>2.7.9</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>Narrate is now Fenrir</h3>
+<ul>
+<li>The app has a new name, taken from its deep, steady narrator voice. Your library and settings carry over.</li>
+<li>Fenrir now replaces Heart as the voice, unless you&#x27;ve picked one yourself.</li>
+<li>After updating in the app, the file in Applications may still be called Narrate. You can rename it. If you download the new app instead, delete the old Narrate.</li>
+</ul>
+<h3>Better pronunciation</h3>
+<ul>
+<li>A new pronunciation engine, and scholarly shorthand is read in full (&quot;pp. 12–15&quot;, &quot;Deut 20:16–18&quot;, &quot;Henry VIII&quot;).</li>
+<li><b>Teach it a word</b>: open <i>Edit ▸ Pronunciations…</i> (⇧⌘R), or right-click a word while reading, and type how it sounds.</li>
+<li><b>Biblical pronunciation pack</b>: about 18,000 names and terms from the Bible, theology and church history. Switch it on in the <i>Biblical Pack</i> tab of the same window.</li>
+</ul>
+<h3>Open much more than PDFs</h3>
+<ul>
+<li>EPUB books, Word, PowerPoint and Excel files, Kindle books without copy protection, web pages saved to disk, text and Markdown files, and pictures. Saved web pages are only drawn: their scripts don&#x27;t run and nothing is fetched.</li>
+<li><b>Original document</b> (⌘D, while listening) shows the real pages with the spoken word highlighted. Click a word to play from there.</li>
+</ul>
+<h3>Privacy</h3>
+<ul>
+<li>The speech library inside the app was set to send usage data to Microsoft, such as a device ID, the Mac model and the macOS version. It is now switched off.</li>
+</ul>
+<h3>Also</h3>
+<ul>
+<li>Endnotes at the end of chapters are skipped along with footnotes.</li>
+<li>While a book is generating, you can see how fast it is going.</li>
+<li>If the app crashed or was force-quit, its voice engine could keep running in the background. It now shuts down.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.7.9/Fenrir.zip" type="application/octet-stream" sparkle:edSignature="jxNqbDSxlyuwzEi/S9SGsDPyrfMwej4IWWaaBiy7fbtWJJkYWQmorEfOSKu8uyeXHg++hu27TnLK0N6XXEikAQ==" length="169430601" />
+    </item>
+    <item>
       <title>Narrate 2.7.8</title>
       <pubDate>Sat, 12 Dec 2026 19:42:27 GMT</pubDate>
       <sparkle:version>17</sparkle:version>
