@@ -27,6 +27,9 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var download: WKDownload?
     @ObservationIgnored private var downloadDestination: URL?
+    /// The page `park` left, to come back to if the window is opened again, and the blank one it loaded.
+    @ObservationIgnored private var parkedURL: URL?
+    @ObservationIgnored private var parking: WKNavigation?
 
     override init() {
         let cfg = WKWebViewConfiguration()
@@ -44,6 +47,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     func load(_ text: String) {
         guard let url = Self.webURL(from: text) else { return }
         urlText = url.absoluteString
+        parkedURL = nil
         webView.load(URLRequest(url: url))
     }
 
@@ -66,6 +70,7 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
         loadGeneration += 1
         let generation = loadGeneration
         urlText = url.absoluteString
+        parkedURL = nil
         Task {   // safety net: a page that never finishes (or a download that stalls) must not hang the app
             try? await Task.sleep(for: .seconds(45))
             if generation == loadGeneration { finishLoad(.failure(Failure(message: "the page took too long to load"))) }
@@ -83,6 +88,22 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
             if !webView.isLoading { break }
         }
         try? await Task.sleep(for: .milliseconds(600))
+    }
+
+    /// Leave the page once nothing is using it: one left loaded out of sight goes on running its
+    /// scripts, ads and trackers, with the user's cookies, until the app quits.
+    func park() {
+        guard let url = webView.url, url.absoluteString != "about:blank" else { return }
+        parkedURL = url
+        webView.stopLoading()
+        parking = webView.loadHTMLString("", baseURL: nil)
+    }
+
+    /// Back to the parked page, when the window is shown again.
+    func unpark() {
+        guard let url = parkedURL else { return }
+        parkedURL = nil
+        if webView.backForwardList.backItem?.url == url { webView.goBack() } else { webView.load(URLRequest(url: url)) }
     }
 
     private func finishLoad(_ result: Result<LoadOutcome, Error>) {
@@ -103,11 +124,14 @@ final class BrowserController: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
         canGoForward = webView.canGoForward
     }
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { sync() }
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { sync() }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { sync(); finishLoad(.success(.page)) }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { sync(); failed(error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { sync(); failed(error) }
+    // The blank page `park` loads is nobody's page: it mustn't reach the address bar or answer a `load`.
+    private func isParking(_ navigation: WKNavigation?) -> Bool { navigation != nil && navigation === parking }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { if !isParking(navigation) { sync() } }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { if !isParking(navigation) { sync() } }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { if !isParking(navigation) { sync(); finishLoad(.success(.page)) } }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if !isParking(navigation) { sync(); failed(error) } }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if !isParking(navigation) { sync(); failed(error) } }
 
     private func failed(_ error: Error) {
         let e = error as NSError
@@ -235,7 +259,7 @@ struct BrowserWindow: View {
             }
             .navigationTitle(browser.pageTitle.isEmpty ? "Fenrir Browser" : browser.pageTitle)
             .navigationSubtitle("Sign in if needed, get the article on screen, then Capture")
-            .onAppear { browser.isOpen = true }
-            .onDisappear { browser.isOpen = false }
+            .onAppear { browser.isOpen = true; browser.unpark() }
+            .onDisappear { browser.isOpen = false; model.parkBrowserIfUnused() }
     }
 }

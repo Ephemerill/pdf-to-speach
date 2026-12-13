@@ -49,6 +49,7 @@ struct SourceDocument: Equatable {
     var path: String?          // nil for pasted / captured text
     var pages: Int             // 0 when not a file with pages
     var method: String?        // how a web capture got its text
+    var link: String?          // the page that text was read from
     /// "PDF", "EPUB", "Slides", "Word"… for a paged document (see DocumentKind).
     var format = "PDF"
     /// The PDF the pages are shown and copied from: the file itself, or for anything else the

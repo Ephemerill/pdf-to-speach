@@ -666,6 +666,7 @@ final class AppModel {
                 switch try await browser.load(url) {
                 case .pdf(let file):
                     let kind = DocumentKind(url: file) ?? .pdf
+                    if !browser.isOpen { browser.park() }
                     showToast("That link is \(kind == .pdf ? "a PDF" : kind.label == "EPUB" ? "an EPUB" : "a \(kind.noun)") — saved it to Downloads.", isError: false)
                     openPDF(file, kind: kind)
                 case .page:
@@ -682,7 +683,11 @@ final class AppModel {
                         showToast("Couldn't find an article there. If the page needs a login, sign in here, then press Capture Page Text.", isError: true)
                         return
                     }
-                    setDocument(SourceDocument(name: a.title, path: nil, pages: 0, paragraphs: a.spokenParagraphs, method: "article"))
+                    var doc = SourceDocument(name: a.title, path: nil, pages: 0, paragraphs: a.spokenParagraphs, method: "article")
+                    doc.link = browser.webView.url?.absoluteString ?? url.absoluteString
+                    setDocument(doc)
+                    // The text is out; the page isn't needed any more (the fallbacks above show it instead).
+                    if !browser.isOpen { browser.park() }
                     showToast("Read “\(a.title)” — \(a.words.formatted()) words.", isError: false)
                     NSApp.activate(ignoringOtherApps: true)
                 }
@@ -702,18 +707,27 @@ final class AppModel {
         browser.load(linkText)
     }
 
+    /// The browser's page only stays loaded while something is using it: the window, or a read or
+    /// capture in progress.
+    func parkBrowserIfUnused() {
+        if !browser.isOpen && !isCapturing { browser.park() }
+    }
+
     func capturePage() {
         guard browser.isOpen, !isCapturing else { return }
         isCapturing = true
         captureLabel = "Capturing…"
+        let link = browser.webView.url?.absoluteString
         Task {
-            defer { isCapturing = false }
+            defer { isCapturing = false; parkBrowserIfUnused() }   // the window may have been closed meanwhile
             do {
                 let r = try await Capture.run(browser.webView) { label, _ in
                     Task { @MainActor in self.captureLabel = label }
                 }
                 guard !r.paragraphs.isEmpty else { showToast("Couldn't find readable text on that page.", isError: true); return }
-                setDocument(SourceDocument(name: r.title, path: nil, pages: 0, paragraphs: r.paragraphs, method: r.method))
+                var doc = SourceDocument(name: r.title, path: nil, pages: 0, paragraphs: r.paragraphs, method: r.method)
+                doc.link = link
+                setDocument(doc)
                 source = .link
                 showToast("Captured \(r.paragraphs.count) paragraphs via \(r.method).", isError: false)
                 NSApp.activate(ignoringOtherApps: true)
@@ -884,8 +898,7 @@ final class AppModel {
         // the same voice again replace it.
         let pages = doc.isPDF && !doc.isEverythingSelected ? SourceDocument.pagesLabel(doc.selection) : nil
         if let pages { stem += " (\(pages))" }
-        let link = source == .link ? (browser.webView.url?.absoluteString ?? linkText) : nil
-        let info = Narration.Info(pages: pages, source: doc.path ?? link, created: Library.iso(Date()),
+        let info = Narration.Info(pages: pages, source: doc.path ?? doc.link, created: Library.iso(Date()),
                                   document: doc.isPDF ? doc.pdfPath : nil,
                                   selection: doc.isPDF && !doc.isEverythingSelected ? SourceDocument.rangesText(doc.selection) : nil)
         // Same whitespace normalisation as the engine, so word counts line up chunk for chunk.
