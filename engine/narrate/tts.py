@@ -179,6 +179,10 @@ class Engine:
 
     def __init__(self) -> None:
         self._kokoro = None
+        # Low power: two threads instead of one per core, about half the speed for a third of the
+        # CPU. Changing it swaps the model session before the next chunk (`_get`).
+        self.low_power = False
+        self._built_low: bool | None = None
         self._lock = threading.Lock()
         self._g2ps: dict[bool, pronounce.G2P] = {}
         # The app keeps the user's pronunciation list next to the models folder.
@@ -188,15 +192,21 @@ class Engine:
 
     def _get(self):
         with self._lock:
-            if self._kokoro is None:
+            low = self.low_power
+            if self._kokoro is None or self._built_low != low:
                 import onnxruntime as ort
                 from kokoro_onnx import Kokoro
                 so = ort.SessionOptions()
-                so.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+                cores = os.cpu_count() or 4
+                so.intra_op_num_threads = min(2, cores) if low else max(1, cores - 1)
+                # Threads that sleep between steps instead of spinning: on a 10-core M-series Mac this
+                # was a little faster and used a third less CPU (6.3× real time at 580% vs 5.8× at 830%).
+                so.add_session_config_entry("session.intra_op.allow_spinning", "0")
                 sess = ort.InferenceSession(os.path.join(MODEL_DIR, "kokoro-v1.0.onnx"), so,
                                             providers=["CPUExecutionProvider"])
                 self._kokoro = Kokoro.from_session(sess, os.path.join(MODEL_DIR, "voices-v1.0.bin"),
                                                    espeak_config=_espeak_config())
+                self._built_low = low
             return self._kokoro
 
     def warm_up(self) -> None:

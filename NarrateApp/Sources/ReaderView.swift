@@ -186,13 +186,7 @@ struct PlayerBar: View {
 
             HStack(spacing: 12) {
                 if model.isGenerating {
-                    HStack(spacing: 6) {
-                        ProgressView(value: Double(timeline.readyCount), total: Double(max(1, timeline.chunks.count)))
-                            .progressViewStyle(.circular).controlSize(.small)
-                        Text("Generating \(timeline.readyCount)/\(timeline.chunks.count)")
-                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    .help("You can listen while the rest is generated. Skipping ahead generates that part next.")
+                    GenerationButton(timeline: timeline)
                 }
                 DocumentViewToggle()
                 SpeedReadingToggle()
@@ -275,24 +269,195 @@ struct ReadyTrack: View {
             Canvas { ctx, size in
                 let total = max(1, timeline.duration)
                 var path = Path()
-                var runStart: Double? = nil, runEnd = 0.0
-                func flush() {
-                    guard let s = runStart else { return }
-                    let x = s / total * size.width, w = max(2, (runEnd - s) / total * size.width)
+                for run in timeline.readyRuns() {
+                    let x = run.lowerBound / total * size.width, w = max(2, (run.upperBound - run.lowerBound) / total * size.width)
                     path.addRoundedRect(in: CGRect(x: x, y: size.height / 2 + 3, width: w, height: 4), cornerSize: CGSize(width: 2, height: 2))
-                    runStart = nil
                 }
-                for c in timeline.chunks {          // adjacent ready chunks merge into one capsule
-                    let start = timeline.offsets[c.index], end = start + timeline.estimatedDuration(of: c)
-                    if c.isReady {
-                        if runStart == nil { runStart = start }
-                        runEnd = end
-                    } else { flush() }
-                }
-                flush()
                 ctx.fill(path, with: .color(Color.accentColor.opacity(0.35)))
             }
         }
+    }
+}
+
+/// What is being generated right now, for the ring and its popover: the book's own chunks, or while
+/// a voice switch is being prepared, the new voice's (they only join the timeline once it takes over).
+@MainActor
+struct GenerationStatus {
+    var done = 0, total = 0
+    var fraction = 0.0
+    /// Recording still to make, in seconds (estimated).
+    var remaining = 0.0
+    /// The voice a switch is going to, while it is being prepared.
+    var switchingTo: String? = nil
+    /// Every chunk is made and the audio file is being written: how far that has got.
+    var encoding: (done: Int, total: Int)? = nil
+
+    init(model: AppModel, timeline t: Timeline) {
+        if let chunks = model.switchChunks, let voice = model.switchingTo {
+            var words = 0, readyWords = 0
+            for c in chunks {
+                words += c.wordCount
+                if c.isReady { done += 1; readyWords += c.wordCount }
+            }
+            total = chunks.count
+            fraction = words > 0 ? Double(readyWords) / Double(words) : 0
+            remaining = t.estimatedSeconds(words: words - readyWords)
+            switchingTo = voice
+        } else {
+            done = t.readyCount; total = t.chunks.count
+            fraction = t.readyFraction
+            remaining = t.remainingSeconds
+            if t.isComplete {
+                encoding = (model.progress.label != nil && model.progress.total > 0) ? (model.progress.done, model.progress.total) : (0, 0)
+            }
+        }
+    }
+
+    /// Whole percent, never 100 while something is still being made.
+    var percent: Int {
+        let p = Int((fraction * 100).rounded(.down))
+        return done == total && total > 0 ? 100 : min(99, p)
+    }
+}
+
+/// How much of the book has been generated, as a ring with the percent in it. Clicking it shows the
+/// chunks done and left, how long the rest will take, and a map of what's been made so far.
+struct GenerationButton: View {
+    @Environment(AppModel.self) private var model
+    let timeline: Timeline
+    @State private var open = false
+    @State private var hovering = false
+
+    var body: some View {
+        let status = GenerationStatus(model: model, timeline: timeline), pct = status.percent
+        Button { open.toggle() } label: {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.12), lineWidth: 3)
+                Circle().trim(from: 0, to: max(0.005, status.fraction))
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text("\(pct)%")
+                    .font(.system(size: pct >= 10 ? 9 : 10, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 32, height: 32)
+            .padding(2)
+            .background(Color.primary.opacity(open ? 0.1 : hovering ? 0.06 : 0), in: Circle())
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.3), value: status.fraction)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(status.switchingTo.map { "Preparing \($0): \(pct)% done. Click for details." } ?? "Generating: \(pct)% done. Click for details.")
+        .accessibilityLabel(status.switchingTo.map { "Preparing \($0)" } ?? "Generating")
+        .accessibilityValue("\(pct) percent")
+        .popover(isPresented: $open, arrowEdge: .top) { GenerationDetails(timeline: timeline) }
+    }
+}
+
+/// The popover: chunks done and left, time left, and where in the book the audio is ready.
+private struct GenerationDetails: View {
+    @Environment(AppModel.self) private var model
+    let timeline: Timeline
+
+    var body: some View {
+        let status = GenerationStatus(model: model, timeline: timeline)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(status.switchingTo.map { "Preparing \($0)" } ?? (status.encoding != nil ? "Writing the audio file" : "Generating"))
+                    .font(.headline)
+                Spacer()
+                Text("\(status.percent)%").font(.headline).monospacedDigit()
+            }
+
+            if status.switchingTo == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    GenerationMap(timeline: timeline).frame(height: 14)
+                    HStack {
+                        Text("Start")
+                        Spacer()
+                        // Listening time, like the scrubber's ends.
+                        Text("End · \(Format.time(timeline.duration / Double(max(0.1, model.player.rate))))")
+                    }
+                    .font(.caption2).foregroundStyle(.tertiary)
+                }
+            }
+
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                GridRow {
+                    Text("Done").foregroundStyle(.secondary)
+                    Text("\(status.done) of \(status.total) chunks").monospacedDigit()
+                }
+                GridRow {
+                    Text("Time left").foregroundStyle(.secondary)
+                    if let encoding = status.encoding {
+                        Text(encoding.total > 0 ? "Writing the file, \(encoding.done) of \(encoding.total)" : "Writing the file…")
+                            .monospacedDigit()
+                    } else if let rate = model.realtimeFactor, rate > 0 {
+                        Text("\(Format.remaining(status.remaining / rate)) · \(Format.realtime(rate))")
+                            .monospacedDigit()
+                    } else {
+                        Text("Working it out…").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .font(.callout)
+
+            Divider()
+
+            @Bindable var model = model
+            Toggle("Low power", isOn: $model.lowPower)
+                .toggleStyle(.switch).controlSize(.small)
+        }
+        .padding(16)
+        .frame(width: 300)
+    }
+}
+
+/// The whole recording as a bar: the generated stretches filled in where they fall (skip to the
+/// middle and the middle fills first), with a line where playback is.
+private struct GenerationMap: View {
+    @Environment(AppModel.self) private var model
+    let timeline: Timeline
+
+    var body: some View {
+        let _ = timeline.version
+        ZStack(alignment: .leading) {
+            Canvas { ctx, size in
+                let total = max(1, timeline.duration)
+                let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+                ctx.fill(track, with: .color(Color.primary.opacity(0.1)))
+                ctx.clip(to: track)
+                var path = Path()
+                for run in timeline.readyRuns() {
+                    let x = run.lowerBound / total * size.width
+                    let w = max(1.5, (run.upperBound - run.lowerBound) / total * size.width)
+                    path.addRect(CGRect(x: x, y: 0, width: w, height: size.height))
+                }
+                ctx.fill(path, with: .color(Color.accentColor))
+            }
+            Playhead(timeline: timeline)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Generated so far")
+        .accessibilityValue("\(Int((timeline.readyFraction * 100).rounded(.down))) percent")
+    }
+}
+
+/// The playback position on the map, apart so the clock's 30 ticks a second only move this line.
+private struct Playhead: View {
+    @Environment(AppModel.self) private var model
+    let timeline: Timeline
+
+    var body: some View {
+        GeometryReader { geo in
+            let x = min(1, max(0, model.player.currentTime / max(1, timeline.duration))) * geo.size.width
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Color.primary)
+                .frame(width: 2, height: geo.size.height + 6)
+                .offset(x: min(max(0, x - 1), geo.size.width - 2), y: -3)
+        }
+        .allowsHitTesting(false)
     }
 }
 

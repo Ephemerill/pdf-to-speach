@@ -398,6 +398,10 @@ class Engine:
             elif op == "prioritize":
                 self.priority = int(req.get("chunk", 0))
                 send({"id": req.get("id"), "result": {}})
+            elif op == "power":
+                # The app's low-power setting: takes effect from the next chunk, even mid-book.
+                self.tts.low_power = bool(req.get("low"))
+                send({"id": req.get("id"), "result": {}})
             elif op == "say":
                 # Previews run beside the job queue, so a word can be tried while a book is generating.
                 threading.Thread(target=self._side, args=(req,), daemon=True).start()

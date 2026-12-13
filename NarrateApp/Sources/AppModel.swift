@@ -86,6 +86,21 @@ final class AppModel {
         didSet { UserDefaults.standard.set(skipNotes, forKey: "skipNotes"); document?.skipsNotes = skipNotes }
     }
 
+    /// Generate on two threads instead of every core: about half the speed for a third of the CPU,
+    /// so the Mac stays cool and quiet and the battery lasts. Takes effect from the next chunk.
+    var lowPower = UserDefaults.standard.bool(forKey: "lowPowerGeneration") {
+        didSet {
+            guard lowPower != oldValue else { return }
+            UserDefaults.standard.set(lowPower, forKey: "lowPowerGeneration")
+            if engineUp { engine.send("power", ["low": lowPower]) }
+            // The speed so far no longer says how long the rest will take: measure afresh, from the
+            // first chunk made at the new setting (the one in the works finishes at the old speed).
+            if isGenerating { realtimeFactor = nil; remeasure = true }
+        }
+    }
+    /// Start measuring the speed again at the next chunk.
+    private var remeasure = false
+
     // Work in flight
     var isGenerating = false {
         didSet { if !isGenerating { realtimeFactor = nil; synthesisStart = nil } }
@@ -236,6 +251,7 @@ final class AppModel {
             aacAvailable = hello["aac"] as? Bool ?? false
             if !formats.contains(format) { format = "mp3" }
             if let key = hello["sample_key"] as? String { sampleKey = key }
+            if lowPower { engine.send("power", ["low": true]) }      // before the model loads, so it loads once
             engineUp = true
             let queued = pendingOpen; pendingOpen = []
             if !queued.isEmpty { open(queued) }
@@ -421,7 +437,7 @@ final class AppModel {
         let outline = (r["outline"] as? [[String: Any]] ?? []).enumerated().map { i, e in
             OutlineEntry(id: i, title: e["title"] as? String ?? "Untitled", level: e["level"] as? Int ?? 1,
                          first: e["first"] as? Int ?? 1, last: e["last"] as? Int ?? 1)
-        }
+        }.withLoosePages(total: blocks.count)
         let format = switch r["format"] as? String ?? "pdf" { case "pdf": "PDF"; case "epub": "EPUB"; case let f: f }
         let doc = SourceDocument(pdfName: r["name"] as? String ?? url.lastPathComponent, path: url.path,
                                  pageBlocks: blocks, allBlocks: allBlocks, outline: outline,
@@ -878,6 +894,9 @@ final class AppModel {
     private var script: Script?
     private var job: Job?
     private var voiceSwitch: VoiceSwitch?
+    /// The new voice's chunks while a switch to it is being prepared: what's generating then.
+    var switchChunks: [Timeline.Chunk]? { voiceSwitch?.chunks }
+
     /// "Bella" while a switch to it is being prepared (the reader says so).
     var switchingTo: String? {
         guard voiceSwitch != nil, let j = job else { return nil }
@@ -1028,7 +1047,7 @@ final class AppModel {
                                wordOffset: $0["word_offset"] as? Int ?? 0, wordCount: $0["words"] as? Int ?? 0)
             }
             progress = GenerationProgress(label: nil, done: 0, total: chunks.count)
-            synthesizedSeconds = 0; synthesisStart = Date(); realtimeFactor = nil
+            synthesizedSeconds = 0; synthesisStart = Date(); realtimeFactor = nil; remeasure = false
             if switching, let t = timeline {
                 voiceSwitch = VoiceSwitch(job: j.id, chunks: chunks)
                 // The listener may have moved on since the switch was asked for.
@@ -1042,7 +1061,9 @@ final class AppModel {
             guard let index = p["index"] as? Int, let path = p["path"] as? String else { return }
             let words = (p["words"] as? [[Double]] ?? []).compactMap { $0.count == 2 ? (start: $0[0], end: $0[1]) : nil }
             let url = URL(fileURLWithPath: path), duration = p["duration"] as? Double ?? 0
-            if p["cached"] as? Bool != true, let since = synthesisStart {
+            if p["cached"] as? Bool != true, remeasure {
+                remeasure = false; synthesizedSeconds = 0; synthesisStart = Date()
+            } else if p["cached"] as? Bool != true, let since = synthesisStart {
                 synthesizedSeconds += duration
                 // A couple of seconds in, so the first chunk (which also waits for the model) doesn't set it.
                 let elapsed = Date().timeIntervalSince(since)
@@ -1061,7 +1082,11 @@ final class AppModel {
                 player.chunkArrived(index)
             }
         default:
-            if let label = p["label"] as? String { progress.label = label; return }
+            if let label = p["label"] as? String {             // "Encoding…", with how far it has got
+                progress.label = label
+                if let total = p["total"] as? Int { progress.done = p["done"] as? Int ?? 0; progress.total = total }
+                return
+            }
             let done = p["done"] as? Int ?? 0, total = p["total"] as? Int ?? 0
             let elapsed = Date().timeIntervalSince(startedAt)
             progress = GenerationProgress(label: nil, done: done, total: total, seconds: timeline?.duration ?? 0,

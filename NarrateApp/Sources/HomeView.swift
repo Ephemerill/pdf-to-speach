@@ -487,7 +487,7 @@ private struct PagesChip: View {
             return doc.pages == 1 ? "1 \(unit)" : "All \(doc.pages) \(unit)s"
         }
         if let chapter = doc.outline.name(covering: doc.selection) { return chapter }
-        let whole = doc.outline.filter { doc.isSelected($0) }
+        let whole = doc.outline.filter { !$0.loose && doc.isSelected($0) }     // "Opening pages" is no chapter
         let top = whole.filter { e in !whole.contains { o in o.id != e.id && o.level < e.level && o.pages.contains(e.first) && o.pages.contains(e.last) } }
         var covered = IndexSet()
         for e in top { covered.insert(integersIn: e.pages) }

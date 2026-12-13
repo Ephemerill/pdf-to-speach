@@ -34,11 +34,13 @@ struct SettingsView: View {
                     ForEach(model.formats, id: \.self) { Text($0.uppercased()).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                Toggle("Generate in low power", isOn: $model.lowPower)
             } header: {
                 Text("New audiobooks")
             } footer: {
                 Text("The reading speed is built into the audio file. The player has its own speed control for listening faster or slower."
-                     + (model.formats.contains("m4a") ? " M4A is the smallest, about 15 MB per hour of audio." : ""))
+                     + (model.formats.contains("m4a") ? " M4A is the smallest, about 15 MB per hour of audio." : "")
+                     + " Low power generates at about half the speed with a third of the CPU, so the Mac stays cool and quiet.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 

@@ -41,6 +41,8 @@ struct OutlineEntry: Identifiable, Equatable {
     var level: Int              // 1 = top level
     var first: Int              // 1-based, inclusive
     var last: Int
+    /// Pages no entry of the book's own covers (a cover, praise pages), listed so they can be left out.
+    var loose = false
     var pages: ClosedRange<Int> { first...max(first, last) }
 }
 
@@ -64,7 +66,7 @@ extension Array where Element == OutlineEntry {
             while let top = open.last, top.level >= e.level { open.removeLast() }
             parents.append(open.last?.index)
             depths.append(open.count)
-            open.append((i, e.level))
+            if !e.loose { open.append((i, e.level)) }      // a loose row never holds what follows it
         }
         // What makes an entry a group: chapters with sections under it, a title saying it is a part,
         // or numbered chapters directly inside it.
@@ -92,7 +94,37 @@ extension Array where Element == OutlineEntry {
     var chapterCount: Int {
         let named = filter { $0.title.lowercased().hasPrefix("chapter ") }.count
         if named >= 2 { return named }
-        return nodes.filter { $0.kind == .chapter }.count
+        return nodes.filter { $0.kind == .chapter && !$0.entry.loose }.count
+    }
+
+    /// The outline with a row for each run of pages no entry covers: otherwise those pages (the cover
+    /// and praise pages before the first entry) stay in whatever is read, with nothing to untick.
+    func withLoosePages(total: Int) -> [OutlineEntry] {
+        guard !isEmpty, total > 0 else { return self }
+        var covered = IndexSet()
+        for e in self { covered.insert(integersIn: e.pages.clamped(to: 1...total)) }
+        let gaps = IndexSet(integersIn: 1...total).subtracting(covered).rangeView
+        guard !gaps.isEmpty else { return self }
+        var out: [OutlineEntry] = []
+        var next = gaps.makeIterator(), gap = next.next()
+        // At the level of the entry it comes before, so it sits beside it (a book whose bookmarks all
+        // start at level 2 keeps its chapters at the top, not under "Opening pages").
+        func row(_ r: Range<Int>, level: Int) -> OutlineEntry {
+            let first = r.lowerBound, last = r.upperBound - 1
+            let title = first == 1 ? "Opening pages"
+                : last == total ? "Closing pages"
+                : first == last ? "Page \(first)" : "Pages \(first)–\(last)"
+            return OutlineEntry(id: 0, title: title, level: level, first: first, last: last, loose: true)
+        }
+        for e in self {
+            while let g = gap, g.lowerBound < e.first { out.append(row(g, level: e.level)); gap = next.next() }
+            out.append(e)
+        }
+        let top = self.map(\.level).min() ?? 1
+        while let g = gap { out.append(row(g, level: top)); gap = next.next() }
+        return out.enumerated().map { i, e in
+            OutlineEntry(id: i, title: e.title, level: e.level, first: e.first, last: e.last, loose: e.loose)
+        }
     }
 
     /// The name of the one entry that spans exactly these pages, with the parts or books it sits in
@@ -480,6 +512,16 @@ enum Format {
     static func realtime(_ factor: Double) -> String {
         (factor >= 10 ? String(format: "%.0f", factor) : String(format: "%.1f", factor)) + "× real time"
     }
+    /// "About 2 hr 5 min", "About 4 min", "Under a minute".
+    static func remaining(_ seconds: Double) -> String {
+        if seconds < 60 { return "Under a minute" }
+        let rounded = max(60, (seconds / 60).rounded() * 60)
+        let f = DateComponentsFormatter()
+        f.unitsStyle = .short
+        f.allowedUnits = rounded >= 3600 ? [.hour, .minute] : [.minute]
+        f.maximumUnitCount = 2
+        return "About " + (f.string(from: rounded) ?? time(seconds))
+    }
     static func bytes(_ b: Int64) -> String {
         b > 1_000_000 ? String(format: "%.1f MB", Double(b) / 1e6) : "\(b / 1000) KB"
     }
@@ -527,6 +569,7 @@ final class Timeline {
         for p in paragraphs { first.append(n); n += p.count }
         paragraphFirstWord = first
         secondsPerWord = 0.36 / speed
+        recount()
         relayout()
     }
 
@@ -547,11 +590,19 @@ final class Timeline {
         self.voiceID = voiceID
         self.chunks = chunks
         singleFile = false
+        recount()
+        relayout()
+    }
+
+    /// The running totals, from scratch (a finished book's timeline arrives with its one chunk ready).
+    private func recount() {
         readyCount = 0; readyWords = 0; readySeconds = 0
         for c in chunks where c.isReady { readyCount += 1; readyWords += c.wordCount; readySeconds += c.duration ?? 0 }
         if readyWords > 20 { secondsPerWord = readySeconds / Double(readyWords) }
-        relayout()
     }
+
+    /// Seconds a stretch of words should take in this voice, from what has been made so far.
+    func estimatedSeconds(words: Int) -> Double { Double(words) * secondsPerWord }
 
     /// The chunk (in `chunks`) holding a word, by its position in reading order.
     static func chunk(containingWord g: Int, in chunks: [Chunk]) -> Int {
@@ -592,9 +643,32 @@ final class Timeline {
 
     /// Kept up to date as chunks arrive, so the player bar can read them every frame for free.
     private(set) var readyCount = 0
-    private var readyWords = 0
-    private var readySeconds = 0.0
+    private(set) var readyWords = 0
+    /// Audio made so far, in seconds of recording.
+    private(set) var readySeconds = 0.0
     var isComplete: Bool { readyCount == chunks.count }
+    /// How much of the book has been generated, by words (chunks vary in length), 0…1.
+    var readyFraction: Double { words.isEmpty ? (isComplete ? 1 : 0) : min(1, Double(readyWords) / Double(words.count)) }
+    /// Recording still to be made, in seconds (estimated from word counts).
+    var remainingSeconds: Double { max(0, duration - readySeconds) }
+
+    /// The stretches of the recording that have been generated, as times: neighbouring ready chunks
+    /// make one stretch, so a book of thousands of chunks draws as a handful of shapes.
+    func readyRuns() -> [ClosedRange<Double>] {
+        var runs: [ClosedRange<Double>] = []
+        var start: Double? = nil, end = 0.0
+        for c in chunks {
+            let s = offsets[c.index], e = s + estimatedDuration(of: c)
+            if c.isReady {
+                if start == nil { start = s }
+                end = e
+            } else if let s0 = start {
+                runs.append(s0...end); start = nil
+            }
+        }
+        if let s0 = start { runs.append(s0...end) }
+        return runs
+    }
 
     func receive(index: Int, url: URL, duration: Double, words: [(start: Double, end: Double)]) {
         guard chunks.indices.contains(index) else { return }
