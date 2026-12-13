@@ -486,6 +486,7 @@ private struct PagesChip: View {
             let unit = doc.pagedNoun == "slides" ? "slide" : "page"
             return doc.pages == 1 ? "1 \(unit)" : "All \(doc.pages) \(unit)s"
         }
+        if let chapter = doc.outline.name(covering: doc.selection) { return chapter }
         let whole = doc.outline.filter { doc.isSelected($0) }
         let top = whole.filter { e in !whole.contains { o in o.id != e.id && o.level < e.level && o.pages.contains(e.first) && o.pages.contains(e.last) } }
         var covered = IndexSet()
@@ -630,8 +631,14 @@ struct ChapterList: View {
     /// Rows whose open/closed state differs from the default (parts open, chapters closed).
     @State private var flipped: Set<Int> = []
 
-    private struct Row { let entry: OutlineEntry; let depth: Int; let kind: Kind; let hasChildren: Bool }
-    private enum Kind { case group, chapter, section }
+    private struct Row {
+        let node: OutlineNode
+        let opensByDefault: Bool
+        var entry: OutlineEntry { node.entry }
+        var depth: Int { node.depth }
+        var kind: OutlineNode.Kind { node.kind }
+        var hasChildren: Bool { node.hasChildren }
+    }
 
     var body: some View {
         ScrollView {
@@ -643,29 +650,14 @@ struct ChapterList: View {
         .frame(maxHeight: maxHeight)
     }
 
-    private func isOpen(_ r: Row) -> Bool { (r.kind == .group) != flipped.contains(r.entry.id) }
+    private func isOpen(_ r: Row) -> Bool { r.opensByDefault != flipped.contains(r.entry.id) }
 
-    /// Each entry's depth in the tree, whether anything sits under it, and what kind of heading it
-    /// is: a group of chapters (a part), a chapter, or a section inside one.
+    /// Parts start open so their chapters show, unless that would make an endless list (the books of a
+    /// Bible stay closed).
     private var rows: [Row] {
-        let o = doc.outline
-        var stack: [Int] = []              // levels of the open ancestors
-        var depths: [Int] = []
-        for e in o {
-            while let l = stack.last, l >= e.level { stack.removeLast() }
-            depths.append(stack.count)
-            stack.append(e.level)
-        }
-        let hasChildren = o.indices.map { i in i + 1 < o.count && o[i + 1].level > o[i].level }
-        let hasGrandchildren = o.indices.map { i -> Bool in
-            var j = i + 1
-            while j < o.count, o[j].level > o[i].level { if hasChildren[j] { return true }; j += 1 }
-            return false
-        }
-        return o.indices.map { i in
-            let kind: Kind = hasGrandchildren[i] ? .group : (depths[i] > 0 && !hasChildren[i] ? .section : .chapter)
-            return Row(entry: o[i], depth: depths[i], kind: kind, hasChildren: hasChildren[i])
-        }
+        let nodes = doc.outline.nodes
+        let short = nodes.filter { $0.depth <= 1 }.count <= 200
+        return nodes.map { Row(node: $0, opensByDefault: $0.kind == .group && short) }
     }
 
     private var visibleRows: [Row] {
@@ -692,7 +684,7 @@ struct ChapterList: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help(isOpen(r) ? "Hide the sections" : "Show the sections")
+                    .help("\(isOpen(r) ? "Hide" : "Show") the \(r.kind == .group ? "chapters" : "sections")")
                     .accessibilityLabel(isOpen(r) ? "Collapse \(e.title)" : "Expand \(e.title)")
                 } else {
                     Color.clear
@@ -714,7 +706,7 @@ struct ChapterList: View {
         }
         .padding(.leading, CGFloat(r.depth) * 16)
         .padding(.vertical, r.kind == .section ? 0 : 1)
-        .padding(.top, r.kind == .group && e.id != doc.outline.first?.id ? 6 : 0)
+        .padding(.top, r.kind == .group && isOpen(r) && e.id != doc.outline.first?.id ? 6 : 0)
         .contentShape(Rectangle())
         .onTapGesture {
             if let onJump { onJump(e.first) } else { model.setSelected(e, !doc.isSelected(e)) }

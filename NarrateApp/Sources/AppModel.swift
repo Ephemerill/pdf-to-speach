@@ -393,10 +393,10 @@ final class AppModel {
                 if !scanned.isEmpty, let pdf = doc.pdfPath { readPictures(path: pdf, pages: scanned) }
                 let outline = doc.outline
                 if !outline.isEmpty, doc.pages > 30 {
-                    // Count chapters, not every section heading in the outline.
-                    let named = outline.filter { $0.title.lowercased().hasPrefix("chapter") }.count
-                    let n = named >= 2 ? named : outline.filter { $0.level == 1 }.count
-                    showToast("Found \(n) chapters — tick the ones you want, or choose pages.", isError: false)
+                    // Count chapters, not parts or the section headings inside them.
+                    let n = outline.chapterCount
+                    let found = n > 1 ? "Found \(n) chapters" : "Found the chapters"
+                    showToast("\(found) — tick the ones you want, or choose pages.", isError: false)
                 }
             } catch {
                 // The engine's and the layout's errors are already sentences ("This EPUB is copy-protected…").

@@ -20,6 +20,8 @@ from typing import Callable
 
 import pymupdf as fitz
 
+from . import chapters
+
 
 @dataclass
 class Section:
@@ -220,12 +222,6 @@ class _Glyphs:
 
 # ------------------------------------------------------------------ outline
 
-_CHAPTER_LINE = re.compile(
-    r"^(chapter|part|book|section|lecture|unit|appendix|prologue|epilogue|preface|introduction|"
-    r"conclusion|foreword|afterword|acknowledg\w*|bibliography|index|notes|glossary)\b"
-    r"|^(\d{1,2}|[ivxlc]{1,6})[.:)]?\s+[A-Z]", re.I)
-
-
 def _bookmark_outline(doc: fitz.Document) -> list[Section]:
     toc = [(lvl, str(title).strip(), page) for lvl, title, page in doc.get_toc(simple=True)
            if isinstance(page, int) and page >= 1 and str(title).strip()]
@@ -238,7 +234,8 @@ def _bookmark_outline(doc: fitz.Document) -> list[Section]:
 
 
 _PART = re.compile(r"^(part|book)\s+([ivxlc]{1,6}|\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b", re.I)
-_CHAPTER = re.compile(r"^(chapter|lecture|lesson|unit)\s+\w+|^\d{1,2}[.:)]?\s+[A-Z]", re.I)
+_CHAPTER = re.compile(r"^(chapter|lecture|lesson|unit)\s+\w+|^\d{1,3}[.:)]?\s+[A-Z]", re.I)
+_LEADING_NUMBER = re.compile(r"^(\d{1,3})[.:)]?\s+[A-Z]")
 _MATTER = re.compile(
     r"^(introduction|preface|foreword|prologue|epilogue|afterword|appendix|index|glossary|bibliography|references|"
     r"notes|acknowledg\w*|contents|table of contents|copyright|dedication|about the authors?)\b", re.I)
@@ -253,8 +250,14 @@ def _infer_levels(entries: list[tuple[int, str, int]]) -> list[tuple[int, str, i
     if len({lvl for lvl, _, _ in entries}) != 1:
         return entries                       # the file already has a hierarchy: trust it
     chapters = [i for i, (_, t, _) in enumerate(entries) if _CHAPTER.match(t)]
+    # A title that merely starts with a number isn't a chapter number unless the numbers count up:
+    # "1 Samuel", "2 Samuel", "1 Kings" are books.
+    numbers = [int(m.group(1)) for i in chapters if (m := _LEADING_NUMBER.match(entries[i][1]))]
+    if len(numbers) >= 2 and sum(b == a + 1 for a, b in zip(numbers, numbers[1:])) < 0.6 * (len(numbers) - 1):
+        chapters = [i for i in chapters if not _LEADING_NUMBER.match(entries[i][1])]
     if len(chapters) < 2:
         return entries
+    numbered = set(chapters)
     has_parts = sum(1 for _, t, _ in entries if _PART.match(t)) >= 2
     chapter_level = 2 if has_parts else 1
     first, last = chapters[0], chapters[-1]
@@ -263,7 +266,7 @@ def _infer_levels(entries: list[tuple[int, str, int]]) -> list[tuple[int, str, i
     for i, (_, title, page) in enumerate(entries):
         if has_parts and _PART.match(title):
             lvl = owner = 1
-        elif _CHAPTER.match(title):
+        elif i in numbered:
             lvl = owner = chapter_level
         elif _MATTER.match(title) and (i < first or i > last):
             lvl = owner = 1
@@ -273,94 +276,90 @@ def _infer_levels(entries: list[tuple[int, str, int]]) -> list[tuple[int, str, i
     return out
 
 
-def _close_sections(entries: list[tuple[int, str, int]], page_count: int) -> list[Section]:
-    """Each entry runs until the next entry at its level or above (or the end of the document)."""
+def _close_sections(entries: list[tuple[int, str, int]], page_count: int,
+                    midway: set[tuple[str, int]] = frozenset()) -> list[Section]:
+    """Each entry runs until the next entry at its level or above (or the end of the document). One that
+    is followed by an entry starting `midway` down a page takes that page too."""
     entries = sorted(entries, key=lambda e: e[2])      # stable: a parent stays ahead of a child on the same page
     out: list[Section] = []
     for i, (lvl, title, page) in enumerate(entries):
         last = page_count
-        for lvl2, _, page2 in entries[i + 1:]:
+        for lvl2, title2, page2 in entries[i + 1:]:
             if lvl2 <= lvl:
-                last = max(page, page2 - 1) if page2 > page else page
+                last = max(page, page2 - 1 if (title2, page2) not in midway else page2) if page2 > page else page
                 break
         out.append(Section(title=title[:120], level=max(1, lvl), first=min(page, page_count), last=min(last, page_count)))
+    # A book that ends on the page where the next begins still holds its own last chapter there.
+    owners: list[Section] = []
+    for section in out:
+        while owners and owners[-1].level >= section.level:
+            owners.pop()
+        for owner in owners:
+            owner.last = max(owner.last, section.last)
+        owners.append(section)
     return out
 
 
-_HEADING_PAGES = 1500     # pages scanned for headings when there are no bookmarks
+_HEADING_PAGES = 10000    # pages looked through for chapters
 
 
-def _heading_lines(d: dict) -> list[tuple[float, bool, str]]:
-    """(size, bold, text) of every non-empty line of a page's text dict, in the PDF's own block order
-    (`number`, i.e. as if extracted unsorted, so the first heading on a page is the same either way)."""
-    out = []
-    for block in sorted(d.get("blocks", []), key=lambda b: b.get("number", 0)):
-        for line in block.get("lines", []):
-            spans = [s for s in line.get("spans", []) if s.get("text", "").strip()]
-            if not spans:
-                continue
-            text = _WS.sub(" ", "".join(s["text"] for s in spans)).strip()
-            size = max(s["size"] for s in spans)
-            bold = any("bold" in s.get("font", "").lower() or s.get("flags", 0) & 16 for s in spans)
-            out.append((size, bold, text))
-    return out
+def _links(doc: fitz.Document) -> Callable[[int], list]:
+    """Each page's links into the document, as chapters.find wants them."""
+    cache: dict[int, list] = {}
+
+    def on(pno: int) -> list:
+        if pno not in cache:
+            found = []
+            try:
+                page = doc[pno]
+                w, h = page.rect.width or 1, page.rect.height or 1
+                for link in page.get_links():
+                    if link.get("kind") in (fitz.LINK_GOTO, fitz.LINK_NAMED):
+                        r, target = link["from"], link.get("page", -1)      # already as the page is seen
+                        r.normalize()
+                        found.append((r.x0 / w, r.y0 / h, r.x1 / w, r.y1 / h, int(target)))
+            except Exception:  # noqa: BLE001 — a broken link table just means no links
+                pass
+            cache[pno] = found
+        return cache[pno]
+
+    return on
 
 
-def _heading_outline(doc: fitz.Document, progress: Callable[[str], None] | None = None,
-                     known: dict[int, list[tuple[float, bool, str]] | None] | None = None) -> list[Section]:
-    """No bookmarks: find headings by font size. The body size is whatever most characters are set
-    in; a heading is a short line noticeably larger than that (or a "Chapter N" line at any size).
-    `known` holds `_heading_lines` for pages `extract` already read (0-based; None = unreadable), so a
-    big book isn't walked twice; only pages outside the extracted range are read here."""
+def _chapter_lines(page: fitz.Page, d: dict) -> list:
+    turn = tuple(page.rotation_matrix) if page.rotation else None
+    return chapters.page_lines(page.number, d, page.rect.width, page.rect.height, turn)
+
+
+def _chapter_pages(doc: fitz.Document, progress: Callable[[str], None] | None,
+                   known: dict[int, list] | None) -> "chapters.Book":
+    """`known` holds the lines of pages `extract` already read (0-based), so a big book isn't walked
+    twice; only pages outside the extracted range are read here."""
     known = known or {}
-    size_chars: Counter = Counter()
-    lines: list[tuple[int, float, bool, str]] = []     # (page, size, bold, text)
+    pages = []
     limit = min(doc.page_count, _HEADING_PAGES)
     for pno in range(limit):
-        if pno in known:
-            page_lines = known[pno]
-        else:
+        lines = known.get(pno)
+        if lines is None:
             if progress and pno % 50 == 0:
                 progress(f"Looking for chapters… page {pno + 1} of {limit}")
             try:
-                page_lines = _heading_lines(_page_dict(doc[pno]))
+                page = doc[pno]
+                lines = _chapter_lines(page, _page_dict(page))
             except Exception:  # noqa: BLE001
-                page_lines = None
-        for size, bold, text in page_lines or ():
-            size_chars[round(size)] += len(text)
-            if 2 <= len(text) <= 100:
-                lines.append((pno + 1, size, bold, text))
-    if not size_chars:
+                lines = []
+        pages.append(lines)
+    return chapters.Book(pages)
+
+
+def _heading_outline(doc: fitz.Document, progress: Callable[[str], None] | None = None,
+                     known: dict[int, list] | None = None) -> list[Section]:
+    """No bookmarks: find the chapters from the contents pages, the numbering and the type."""
+    book = _chapter_pages(doc, progress, known)
+    entries = chapters.find(book, _links(doc))
+    if not entries:
         return []
-    body = size_chars.most_common(1)[0][0]
-    big = body * 1.25
-    cands: list[tuple[int, str, float]] = []
-    for page, size, bold, text in lines:
-        letters = len(_MOSTLY_SYMBOLS.findall(text))
-        if letters < 3 or _PAGE_NUMBER.match(text):
-            continue
-        if size >= big or (_CHAPTER_LINE.match(text) and (bold or size > body) and len(text) <= 60):
-            cands.append((page, text, size))
-    if not cands:
-        return []
-    # A running header repeated on many pages is not a chapter.
-    freq = Counter(t.lower() for _, t, _ in cands)
-    cands = [c for c in cands if freq[c[1].lower()] < 3]
-    # Too many? Keep the largest sizes until it looks like a table of contents rather than a list of every subhead.
-    sizes = sorted({round(s, 1) for _, _, s in cands}, reverse=True)
-    while len(cands) > max(12, limit // 3) and len(sizes) > 1:
-        sizes.pop()
-        cands = [c for c in cands if round(c[2], 1) in sizes]
-    # One heading per page at most: the first (largest) on that page.
-    by_page: dict[int, tuple[str, float]] = {}
-    for page, text, size in cands:
-        cur = by_page.get(page)
-        if cur is None or size > cur[1] + 0.5:
-            by_page[page] = (text, size)
-    entries = [(1, text, page) for page, (text, _) in sorted(by_page.items())]
-    if len(entries) < 2:
-        return []
-    return _close_sections(_infer_levels(entries[:300]), doc.page_count)
+    return _close_sections(entries, doc.page_count, book.midway)
 
 
 # ------------------------------------------------------------------ page anatomy
@@ -784,7 +783,7 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     # are collected here from the same text dict rather than by walking the book a second time.
     outline = _bookmark_outline(doc) if with_outline else []
     want_headings = with_outline and not outline and total >= 4
-    heading_lines: dict[int, list[tuple[float, bool, str]] | None] = {}
+    heading_lines: dict[int, list] = {}
 
     pages: list[list[_Block]] = []
     rules: list[float | None] = []
@@ -800,11 +799,11 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
             d = _page_dict(page)
         except Exception:  # noqa: BLE001
             d = None
-        if want_headings and pno < _HEADING_PAGES:
+        if with_outline and pno < _HEADING_PAGES:
             try:
-                heading_lines[pno] = _heading_lines(d) if d is not None else None
+                heading_lines[pno] = _chapter_lines(page, d) if d is not None else []
             except Exception:  # noqa: BLE001
-                heading_lines[pno] = None
+                heading_lines[pno] = []
         try:
             gutter = _spread_gutter(d, page.rect) if d is not None else None
         except Exception:  # noqa: BLE001
@@ -843,9 +842,9 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     for blocks in pages:
         for b in blocks:
             b.text, b.full = glyphs.fix(b.text), glyphs.fix(b.full)
-    for pno, lines in heading_lines.items():
-        if lines:
-            heading_lines[pno] = [(size, bold, glyphs.fix(t)) for size, bold, t in lines]
+    for lines in heading_lines.values():
+        for line in lines:
+            line.text = glyphs.fix(line.text)
     if furniture != "none":
         _classify(pages, rules, heights, halves, slides, furniture == "notes")
 
@@ -863,6 +862,14 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     if want_headings:
         outline = _heading_outline(doc, progress, heading_lines)
         source = "headings" if outline else "none"
+    elif outline:
+        try:
+            listed = [(s.level, s.title, s.first) for s in outline]
+            filled = chapters.fill_bookmarks(_chapter_pages(doc, progress, heading_lines), listed)
+            if len(filled) > len(listed):
+                outline = _close_sections(filled, doc.page_count)
+        except Exception:  # noqa: BLE001 — extra chapters are a nicety; the bookmarks stand
+            pass
     for section in outline:
         section.title = glyphs.fix(section.title)
     doc.close()

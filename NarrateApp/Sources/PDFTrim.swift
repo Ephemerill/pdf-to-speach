@@ -31,11 +31,12 @@ enum PDFTrim {
         let root = PDFOutline()
         var stack: [(level: Int, node: PDFOutline)] = [(0, root)]
         for e in x.outline {
+            // (Close the levels first: an entry left out mustn't adopt what follows its level.)
+            while stack.count > 1, stack[stack.count - 1].level >= e.level { stack.removeLast() }
             guard let i = newIndex[e.first], let page = out.page(at: i) else { continue }
             let item = PDFOutline()
             item.label = e.title
             item.destination = PDFDestination(page: page, at: CGPoint(x: 0, y: page.bounds(for: .mediaBox).maxY))
-            while stack.count > 1, stack[stack.count - 1].level >= e.level { stack.removeLast() }
             let parent = stack[stack.count - 1].node
             parent.insertChild(item, at: parent.numberOfChildren)
             stack.append((e.level, item))

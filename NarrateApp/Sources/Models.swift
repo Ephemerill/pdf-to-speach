@@ -44,6 +44,81 @@ struct OutlineEntry: Identifiable, Equatable {
     var pages: ClosedRange<Int> { first...max(first, last) }
 }
 
+/// An outline entry's place in the tree: a group of chapters (a part, a book of the Bible), a
+/// chapter, or a section inside one.
+struct OutlineNode {
+    enum Kind { case group, chapter, section }
+    let entry: OutlineEntry
+    let depth: Int
+    let parent: Int?            // index of the entry it sits under
+    var kind: Kind
+    let hasChildren: Bool
+}
+
+extension Array where Element == OutlineEntry {
+    /// The outline in order, each entry with its depth and what kind of heading it is.
+    var nodes: [OutlineNode] {
+        var open: [(index: Int, level: Int)] = []          // the ancestors of the current entry
+        var parents: [Int?] = [], depths: [Int] = []
+        for (i, e) in enumerated() {
+            while let top = open.last, top.level >= e.level { open.removeLast() }
+            parents.append(open.last?.index)
+            depths.append(open.count)
+            open.append((i, e.level))
+        }
+        // What makes an entry a group: chapters with sections under it, a title saying it is a part,
+        // or numbered chapters directly inside it.
+        var hasChildren = [Bool](repeating: false, count: count)
+        var isGroup = [Bool](repeating: false, count: count)
+        for i in indices.reversed() {
+            guard let p = parents[i] else { continue }
+            hasChildren[p] = true
+            let title = self[i].title.lowercased()
+            if hasChildren[i] || title.hasPrefix("chapter ") || title.hasPrefix("psalm ") { isGroup[p] = true }
+        }
+        for i in indices where hasChildren[i] {
+            if self[i].title.range(of: #"^(part|book|volume)\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                isGroup[i] = true
+            }
+        }
+        return indices.map { i in
+            let underGroup = parents[i].map { isGroup[$0] } ?? true
+            let kind: OutlineNode.Kind = isGroup[i] ? .group : (underGroup || hasChildren[i] ? .chapter : .section)
+            return OutlineNode(entry: self[i], depth: depths[i], parent: parents[i], kind: kind, hasChildren: hasChildren[i])
+        }
+    }
+
+    /// How many chapters the outline holds, not counting parts or the sections inside chapters.
+    var chapterCount: Int {
+        let named = filter { $0.title.lowercased().hasPrefix("chapter ") }.count
+        if named >= 2 { return named }
+        return nodes.filter { $0.kind == .chapter }.count
+    }
+
+    /// The name of the one entry that spans exactly these pages, with the parts or books it sits in
+    /// when other entries are called the same ("Genesis – Chapter 3"). nil when none or several do.
+    func name(covering pages: IndexSet) -> String? {
+        let matches = indices.filter { IndexSet(integersIn: self[$0].pages) == pages }
+        guard !matches.isEmpty else { return nil }
+        let all = nodes
+        // A part with one chapter (or a chapter with one section) spanning the same pages: the outer name.
+        let outermost = matches.filter { i in
+            var p = all[i].parent
+            while let j = p { if matches.contains(j) { return false }; p = all[j].parent }
+            return true
+        }
+        guard outermost.count == 1 else { return nil }
+        let i = outermost[0]
+        var name = self[i].title
+        var p = all[i].parent
+        while let j = p, filter({ $0.title == self[i].title }).count > 1 {
+            name = "\(self[j].title) – \(name)"
+            p = all[j].parent
+        }
+        return name
+    }
+}
+
 struct SourceDocument: Equatable {
     var name: String
     var path: String?          // nil for pasted / captured text
@@ -295,8 +370,8 @@ struct PDFExtract: Equatable, Sendable {
     var suggestedName: String {
         let stem = (name as NSString).deletingPathExtension
         let part: String
-        if let ch = outline.first(where: { IndexSet(integersIn: $0.pages) == pages }) {
-            part = ch.title
+        if let chapter = outline.name(covering: pages) {
+            part = chapter
         } else {
             part = (pages.count == 1 ? "p. " : "pp. ") + SourceDocument.rangesText(pages, dash: "–")
         }
