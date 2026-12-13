@@ -2,7 +2,7 @@
 
 *(Formerly Narrate. The app is named after its deep, steady narrator voice.)*
 
-Turn PDFs, EPUBs, pasted text, web articles, or papers behind a login (JSTOR, university proxies…) into
+Turn PDFs, EPUBs, Word and PowerPoint files, pasted text, web articles, or papers behind a login (JSTOR, university proxies…) into
 audiobooks — and read along with word-by-word highlighting. A native Mac app; everything
 runs on your machine. No accounts, no API keys, nothing leaves the Mac.
 
@@ -10,7 +10,7 @@ runs on your machine. No accounts, no API keys, nothing leaves the Mac.
   open TTS model that runs comfortably on a laptop (≈5× faster than real time on Apple Silicon).
   16 curated English voices (US/UK, graded by quality) with instant samples.
 - **OCR:** macOS Vision — reads page scans (JSTOR's reader), screenshots, anything on screen.
-- **Output:** MP3 (default), M4A or WAV, kept in Narrate's own folder
+- **Output:** MP3 (default), M4A or WAV, kept in Fenrir's own folder
   (`~/Library/Application Support/Narrate/Audiobooks`, cleared once a book has gone 30 days unopened)
   with a `.narrate.json` sidecar (text + word timings). Export either one to keep it; drop the
   exported audio (with its JSON beside it) back on the app later to resume read-along.
@@ -75,9 +75,24 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    and each paragraph is narrated whole from the page it starts on. Chapters come from the book's
    table of contents. Copy-protected (DRM) EPUBs, such as Apple Books purchases, can't be read and say so.
    While an audiobook generates, the reader's subtitle shows how fast: "generating at 5.4× real time".
+
+   **Everything else** is laid out into pages the same way and then handled like a PDF:
+   - *Word, PowerPoint and Excel* (`.docx .doc .pptx .ppt .xlsx .xls`) go through Quick Look (the
+     converter Finder's preview uses) and WebKit, so they look as they do in Office: a page per
+     slide at the slide's size, with its pictures and backgrounds; Letter pages for documents. On
+     slides, small print at the bottom is read, not taken for footnotes.
+   - *RTF, RTFD, OpenDocument text* are paginated by the text system, as TextEdit prints them;
+     *web pages saved to disk* (`.html`, `.webarchive`) are printed by WebKit.
+   - *Kindle books without DRM* (`.mobi .azw3`), *FictionBook*, *XPS*, *comic archives*, *plain
+     text* and *Markdown* (headings become chapters, markup is never read aloud) are laid out by
+     MuPDF in the engine.
+   - *Pictures* (PNG, JPEG, TIFF, HEIC…) become a page each and are read with OCR.
+
+   All of these renditions are cached with the EPUB layouts. Links to Word/PowerPoint/Excel files
+   download and open too. Keynote, Pages and Numbers files need exporting first (to PDF or Office).
 2. **Text** — *Paste Text* reads what's on the clipboard (or opens a box to type into); blank lines
    separate paragraphs.
-3. **Link** — *Paste Link* reads the link on the clipboard (or drag a link in, or type one) and Narrate reads the article: the page loads in a
+3. **Link** — *Paste Link* reads the link on the clipboard (or drag a link in, or type one) and Fenrir reads the article: the page loads in a
    hidden web view and a Reader-style extractor pulls out the body text — no menus, ads, share bars,
    comments, footnote markers or endnotes — plus the title and author. Links straight to a PDF or EPUB are
    downloaded to `~/Downloads` and opened like any other. If there's no article to be had (a login
@@ -97,6 +112,11 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    with bookmarks for the chapters in it — before narrating, or from *Export* in the reader while it runs.
 5. The reader opens as soon as the first chunk is synthesized and plays while the rest generates in
    the background. Skip anywhere — the engine synthesizes that part next, then fills in the gaps.
+   Beside speed reading (⌘R) in the player, **Original document** (⌘D) shows the real pages — the
+   PDF, the EPUB's layout, the slides — with the spoken word highlighted on the page; it follows the
+   voice, steps aside for ten seconds when you scroll, and clicking a word plays from there. The
+   narration's words are matched to the page text (skipping what isn't read: notes, page numbers,
+   running heads), so text read from a scan with OCR only keeps its page in view.
    The finished file (and its sidecar) is written once everything is done.
 6. Change voice mid-book from the voice button at the left of the player: the new voice
    is generated from where you are and takes over at the next pause (a couple of seconds); the rest
@@ -111,7 +131,7 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    your iPhone or iPad, **Share** offers Messages/Mail/Notes etc., and **Export ▸ Export Audio…**
    (⇧⌘E) saves the MP3 anywhere — e.g. iCloud Drive for the Files app. *Export Read-Along Data (JSON)…*
    saves the text and word timings.
-8. Updates come through [Sparkle](https://sparkle-project.org): Narrate checks the appcast once a
+8. Updates come through [Sparkle](https://sparkle-project.org): Fenrir checks the appcast once a
    day (toggle under *Options*) and offers the update with its release notes; *Fenrir ▸ Check for
    Updates…* checks right away.
 9. **Pronunciation.** Scholarly shorthand is read in full ("pp. 12–15", "Deut 20:16–18",
@@ -140,6 +160,10 @@ NarrateApp/Sources/
   VoiceViews.swift              voice download status, reader voice switcher
   SpeedControl.swift            the player's speed button + slider/type-in popover
   PDFTrim.swift                 Save Pages as PDF (PDFKit)
+  DocumentTypes.swift           every readable file type, and who lays it out into pages
+  WebRendition.swift            Office/RTF/web pages → PDF via Quick Look + WebKit (or the text system)
+  DocumentReadView.swift        the reader's Original document view (PDFKit, word highlight, follow, click-to-play)
+  WordLocator.swift             finds each spoken word on the PDF's pages
   Player.swift                  AVPlayer-based streaming player + voice sample player
   Models.swift                  voices, documents, narration + sidecar format
   Glass.swift                   Liquid Glass (macOS 26) / material (macOS 15) styling helpers
@@ -151,6 +175,7 @@ engine/narrate_engine.py        the Python side: stdin/stdout JSON server (strea
 engine/narrate/tts.py           Kokoro engine, chunking, word timings, encoding
 engine/narrate/pdf_text.py      PDF text extraction (per page) + cleanup + footnote/page-number detection + chapter outline
 engine/narrate/epub_text.py     EPUB: DRM check, cached PDF layout (MuPDF), text/notes from the XHTML, paragraphs → pages
+engine/narrate/formats.py       MOBI/AZW3, FB2, XPS, comics, text, Markdown, pictures → cached PDF layout (MuPDF)
 release.sh                      signed + notarized release, GitHub Release, Sparkle appcast
 legacy/                         the original pywebview version (kept for reference)
 ```

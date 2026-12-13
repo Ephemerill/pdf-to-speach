@@ -55,7 +55,7 @@ struct PagePickerWindow: View {
             }
         } else {
             ContentUnavailableView("No book open", systemImage: "doc.text",
-                                   description: Text("Drop a PDF or EPUB on the Fenrir window, then choose pages here."))
+                                   description: Text("Drop a document on the Fenrir window, then choose pages here."))
                 .frame(minWidth: 600, minHeight: 400)
         }
     }
@@ -110,7 +110,7 @@ struct PagePickerWindow: View {
             }
 
             if doc.outline.isEmpty {
-                Text("This PDF has no chapter list. Scroll through it and mark pages with Start Here / End Here, or type ranges above.")
+                Text("This \(model.document?.pagedNoun == "book" ? "book" : "document") has no chapter list. Scroll through it and mark pages with Start Here / End Here, or type ranges above.")
                     .font(.callout).foregroundStyle(.secondary).padding(14)
                 Spacer()
             } else {

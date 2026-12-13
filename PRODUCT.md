@@ -14,7 +14,7 @@ Students and researchers who have to get through assigned readings: course PDFs,
 
 ## Product Purpose
 
-Narrate turns PDFs, pasted text, web articles and pages behind a login into audiobooks with word-by-word read-along, entirely on the Mac. Success is getting from "I have this reading" to listening with as little ceremony as possible, and the right pages read cleanly: no page numbers, running heads or footnotes in the audio.
+Fenrir turns PDFs, pasted text, web articles and pages behind a login into audiobooks with word-by-word read-along, entirely on the Mac. Success is getting from "I have this reading" to listening with as little ceremony as possible, and the right pages read cleanly: no page numbers, running heads or footnotes in the audio.
 
 ## Positioning
 
@@ -39,7 +39,7 @@ Built around the messy sources academic reading actually comes in: the built-in 
 
 ## Brand Commitments
 
-- Name: Narrate.
+- Name: Fenrir (formerly Narrate).
 - **Fully on-device** is binding: speech, OCR and text extraction never leave the Mac. The only network use is the voice-model download, loading pages the user asks for, and update checks. No accounts, no API keys.
 - Voice: release notes are plain, friendly and concrete (what changed, how long it takes, how much space it frees), written for non-technical friends.
 

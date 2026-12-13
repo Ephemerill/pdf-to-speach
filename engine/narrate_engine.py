@@ -32,7 +32,7 @@ import soundfile as sf
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from narrate import pronounce  # noqa: E402
-from narrate import epub_text, pdf_text, tts  # noqa: E402
+from narrate import epub_text, formats, pdf_text, tts  # noqa: E402
 
 # The protocol owns the real stdout. Everything else (our prints, onnxruntime / phonemizer
 # chatter at the C level) is routed to stderr so it can never corrupt a JSON line.
@@ -159,19 +159,33 @@ class Engine:
         return {"ready": True}
 
     def op_extract(self, req):
-        """A PDF, or an EPUB (zipped or an unpacked folder). An EPUB is laid out into pages once and
-        the layout kept as a PDF in `cache_dir` (the reply's `pdf`), which the app shows and copies
-        pages from as it would a PDF's; its `path` stays the EPUB's."""
+        """A PDF, an EPUB (zipped or an unpacked folder), or any other file MuPDF can lay out (see
+        `formats`). Everything but a PDF is laid out into pages once and the layout kept as a PDF in
+        `cache_dir` (the reply's `pdf`), which the app shows and copies pages from as it would a
+        PDF's; the reply's `path` stays the file that was opened.
+
+        The app lays out Office documents, RTF and web pages itself and passes that PDF as
+        `rendition` (with `slides` for a presentation, where small print isn't footnotes)."""
         rid = req["id"]
         progress = lambda label: self.progress(rid, label=label)   # noqa: E731
+        path = req["path"]
+        cache = req.get("cache_dir") or os.path.join(os.path.expanduser("~/Library/Caches"), "Narrate", "Books")
         extra = {"format": "pdf"}
-        if epub_text.is_epub(req["path"]):
-            cache = req.get("cache_dir") or os.path.join(os.path.expanduser("~/Library/Caches"), "Narrate", "Books")
-            r = epub_text.extract(req["path"], cache, progress=progress)
+        if req.get("rendition"):
+            doc = pdf_text.extract(req["rendition"], progress=progress, slides=bool(req.get("slides")))
+            doc.name, doc.path = os.path.basename(path.rstrip("/")), path
+            extra = {"format": req.get("format") or "document", "pdf": req["rendition"]}
+        elif epub_text.is_epub(path):
+            r = epub_text.extract(path, cache, progress=progress)
             doc = r.document
             extra = {"format": "epub", "pdf": r.rendition, "title": r.title}
+        elif formats.kind(path) and not path.lower().endswith(".pdf"):
+            pdf = formats.rendition(path, cache, progress=progress)
+            doc = pdf_text.extract(pdf, progress=progress)
+            doc.name, doc.path = os.path.basename(path), path
+            extra = {"format": formats.kind(path), "pdf": pdf}
         else:
-            doc = pdf_text.extract(req["path"], req.get("first"), req.get("last"), progress=progress)
+            doc = pdf_text.extract(path, req.get("first"), req.get("last"), progress=progress)
         return {"name": doc.name, "path": doc.path, "pages": doc.pages, "page_blocks": doc.page_blocks,
                 "page_blocks_all": doc.page_blocks_all, "scanned_pages": doc.scanned_pages,
                 "outline": [s.__dict__ for s in doc.outline], "outline_source": doc.outline_source, **extra}

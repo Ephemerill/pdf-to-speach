@@ -162,7 +162,7 @@ def _read_package(pkg: _Package) -> _Book:
 
 _FONT_OBFUSCATION = {"http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}
 _FONT_EXT = (".otf", ".ttf", ".woff", ".woff2", ".pfb", ".pfm", ".eot")
-_DRM = ("This EPUB is copy-protected (DRM), so its text can't be read. Narrate can read DRM-free EPUBs — "
+_DRM = ("This EPUB is copy-protected (DRM), so its text can't be read. Fenrir can read DRM-free EPUBs — "
         "many publishers, Project Gutenberg and Standard Ebooks sell or share them.")
 
 
@@ -171,7 +171,7 @@ def _check_drm(pkg: _Package, book: _Book) -> None:
     Obfuscated fonts (common, and harmless) are not DRM."""
     if pkg.find("META-INF/sinf.xml"):
         raise EpubError("This EPUB was bought from Apple Books and is copy-protected (DRM), so only the "
-                        "Books app can open it. Narrate can read DRM-free EPUBs.")
+                        "Books app can open it. Fenrir can read DRM-free EPUBs.")
     if pkg.find("META-INF/rights.xml") or pkg.find("META-INF/license.lcpl") or pkg.find("license.lcpl"):
         raise EpubError(_DRM)
     if pkg.find("META-INF/encryption.xml"):
