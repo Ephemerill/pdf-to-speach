@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import product
@@ -791,9 +792,20 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
     owner: list[int] = []          # the 0-based PDF page each entry of `pages` comes from
     halves: list[bool] = []        # whether that entry is one book page of a two-page spread
     scanned: list[int] = []
+    # How far along, for the app's progress arc: pages read so far (picture-only pages don't count,
+    # the app reads those afterwards with OCR), ten times a second at most. `scanned` says how many
+    # picture-only pages have turned up, so the app can get its OCR ready while the rest is read.
+    count = end - start + 1
+    unit = "slides" if slides else "pages"
+    last_report = 0.0
     for pno in range(start - 1, end):
-        if progress and (pno - start + 1) % 25 == 0:
-            progress(f"Reading page {pno + 1} of {end}…")
+        if progress:
+            now = time.monotonic()
+            if now - last_report >= 0.1 or pno == start - 1:
+                last_report = now
+                done = pno - start + 1
+                progress(f"Reading page {pno + 1} of {end}…", done=done - len(scanned), total=count, unit=unit,
+                         scanned=len(scanned))
         page = doc[pno]
         try:
             d = _page_dict(page)
@@ -838,6 +850,9 @@ def extract(path: str, first_page: int | None = None, last_page: int | None = No
                     scanned.append(pno + 1)
             except Exception:  # noqa: BLE001
                 pass
+    if progress:
+        progress("Finding chapters…" if with_outline else "Finishing up…", done=count - len(scanned), total=count, unit=unit,
+                 scanned=len(scanned))
     glyphs = _Glyphs([b.full for blocks in pages for b in blocks])
     for blocks in pages:
         for b in blocks:

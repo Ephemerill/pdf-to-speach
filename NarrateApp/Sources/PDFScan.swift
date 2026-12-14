@@ -42,6 +42,58 @@ enum PDFScan {
         var onlyRestLeft: Bool { lock.withLock { first.isEmpty } }
     }
 
+    /// The first time an app reads text with Vision, macOS compiles the recognition models for the
+    /// Neural Engine and caches the result for that app: about 45 s on an M-series Mac, again after
+    /// each update of the app. After that a page takes a fraction of a second. Reading one line of
+    /// sample text gets the compile done before anyone is waiting on a scan: at launch, and again as
+    /// soon as a book turns out to have scanned pages (if the launch one hasn't run yet). Once
+    /// compiled it's about 0.2 s and 20–30 MB.
+    /// A warm-up has finished, so the models are compiled: a page that's slow now is just a slow page.
+    static var isWarm: Bool { warmth.isWarm }
+
+    static func warmUp(priority: TaskPriority = .userInitiated) {
+        guard warmth.begin() else { return }
+        Task.detached(priority: priority) {
+            defer { warmth.end() }
+            guard let image = sampleText() else { return }
+            _ = try? Capture.ocr(image)
+        }
+    }
+
+    private static let warmth = Warmth()
+
+    /// Whether a warm-up is under way or was done lately (the models stay in for a while after).
+    private final class Warmth: @unchecked Sendable {
+        private let lock = NSLock()
+        private var running = false
+        private var doneAt: Date?
+        func begin() -> Bool {
+            lock.withLock {
+                if running { return false }
+                if let doneAt, Date().timeIntervalSince(doneAt) < 300 { return false }
+                running = true
+                return true
+            }
+        }
+        func end() { lock.withLock { running = false; doneAt = Date() } }
+        var isWarm: Bool { lock.withLock { !running && doneAt != nil } }
+    }
+
+    /// A line of dark text on white, enough for Vision to go through every stage it uses on a page.
+    private static func sampleText() -> CGImage? {
+        let size = CGSize(width: 640, height: 96)
+        guard let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(origin: .zero, size: size))
+        let text = NSAttributedString(string: "Reading the scanned pages", attributes: [
+            .font: NSFont.systemFont(ofSize: 40), .foregroundColor: NSColor.black])
+        ctx.textPosition = CGPoint(x: 16, y: 30)
+        CTLineDraw(CTLineCreateWithAttributedString(text), ctx)
+        return ctx.makeImage()
+    }
+
     /// OCR the queue's pages, a few at a time: each takes Vision a second or two, and the Mac has the
     /// cores for several. While `holdsRest` says so (a narration is being generated), the pages that
     /// weren't chosen wait, so they don't slow it down. As each page finishes, `onPage` gets its text

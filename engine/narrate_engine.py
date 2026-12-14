@@ -175,7 +175,9 @@ class Engine:
         The app lays out Office documents, RTF and web pages itself and passes that PDF as
         `rendition` (with `slides` for a presentation, where small print isn't footnotes)."""
         rid = req["id"]
-        progress = lambda label: self.progress(rid, label=label)   # noqa: E731
+        # A label, and for the page-by-page passes how far along they are (done/total), which the
+        # app draws as the orb's filling arc.
+        progress = lambda label, **counts: self.progress(rid, label=label, **counts)   # noqa: E731
         path = req["path"]
         cache = req.get("cache_dir") or os.path.join(os.path.expanduser("~/Library/Caches"), "Narrate", "Books")
         extra = {"format": "pdf"}

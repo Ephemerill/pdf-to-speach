@@ -58,6 +58,10 @@ final class AppModel {
     /// with OCR in the background. The book opens without waiting for them.
     var ocrPending = IndexSet()
     var ocrTotal = 0
+    /// All the pages this OCR run reads, done or not: with `ocrPending`, how far it has got.
+    private(set) var ocrPages = IndexSet()
+    /// No scanned page has come back yet, a while after starting: Vision is still loading its models.
+    private(set) var ocrStarting = false
     private var ocrTask: Task<Void, Never>?
     /// Those pages in the order they'll be read: the chosen ones first.
     private var ocrQueue: PDFScan.Queue?
@@ -66,7 +70,12 @@ final class AppModel {
         guard let d = document, d.isPDF else { return false }
         return ocrPending.rangeView.contains { d.selection.intersects(integersIn: $0) }
     }
-    var extractLabel = "Reading PDF…"
+    var extractLabel = "Opening…"
+    /// How far the engine is through the file's pages (or an EPUB's chapters), when it can tell:
+    /// the home screen's orb fills its ring with it.
+    var extractDone: Int?
+    var extractTotal: Int?
+    var extractUnit = "pages"
 
     var showVoicePicker = false
 
@@ -74,9 +83,9 @@ final class AppModel {
     var voiceID = UserDefaults.standard.string(forKey: "voice") ?? "am_fenrir" {
         didSet { UserDefaults.standard.set(voiceID, forKey: "voice") }
     }
-    var speed = UserDefaults.standard.object(forKey: "speed") as? Double ?? 1.0 {
-        didSet { UserDefaults.standard.set(speed, forKey: "speed") }
-    }
+    /// New audiobooks are made at the voice's own pace; listening faster or slower is the player's
+    /// speed control. (Settings used to have a reading speed baked into the file.)
+    let speed = 1.0
     /// Until one is picked in Settings: M4A, the smallest (MP3 if this Mac can't write it).
     var format = UserDefaults.standard.string(forKey: "format") ?? "m4a" {
         didSet { UserDefaults.standard.set(format, forKey: "format") }
@@ -161,7 +170,9 @@ final class AppModel {
     private(set) var cachedSampleIDs: Set<String> = []
     private var toastTask: Task<Void, Never>?
     private var started = false
-    private var pendingOpen: [URL] = []
+    private var pendingOpen: [URL] = [] { didSet { isWaitingForEngine = !pendingOpen.isEmpty } }
+    /// Something was opened before the engine was up; it opens as soon as it is.
+    private(set) var isWaitingForEngine = false
 
     // MARK: - Locations
 
@@ -229,6 +240,14 @@ final class AppModel {
             self?.openPDF(file, kind: DocumentKind(url: file) ?? .pdf)
         }
         Task { await bootstrap() }
+        // Get OCR ready in the background (see PDFScan.warmUp): a moment's work when it already is,
+        // and the first launch after an update does its long compile here rather than on a scan.
+        // Not when the Mac or Fenrir is set to save power: then it waits for the first scanned page.
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !lowPower, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+            PDFScan.warmUp(priority: .utility)
+        }
     }
 
     /// The engine starts straight away — it reads PDFs without any model — and the voices download
@@ -318,6 +337,7 @@ final class AppModel {
     // MARK: - Opening things
 
     func open(_ urls: [URL]) {
+        dismissOpenPanel()
         log.info("open: \(urls.map(\.lastPathComponent).joined(separator: ", "), privacy: .public) status=\(String(describing: self.status), privacy: .public)")
         showLibrary = false                     // what was opened comes to the front (a text-only sidecar reopens it)
         // Files opened from Finder before the engine is up (e.g. double-clicking a PDF at launch): wait for it.
@@ -361,13 +381,67 @@ final class AppModel {
         return true
     }
 
+    /// ⌘V on the home screen: read whatever is on the clipboard. Files copied in Finder open as if
+    /// dropped; a lone web address is read as a link; anything else with words in it is the text.
+    func pasteFromClipboard() {
+        guard !isExtracting, !isCapturing, !isWaitingForEngine else { return }
+        dismissOpenPanel()
+        let pb = NSPasteboard.general
+        if let files = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !files.isEmpty {
+            open(files); return
+        }
+        let raw = pb.string(forType: .string)
+            ?? (pb.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.absoluteString ?? ""
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains(where: \.isLetter) || text.contains(where: \.isNumber) else {
+            showToast("Nothing to read on the clipboard. Copy a link or some text, or drop a file here.", isError: true)
+            return
+        }
+        guard leaveReader() else { return }
+        if let link = Self.link(in: text) { readArticle(link); return }
+        pastedText = raw
+        useText(detectLink: false)          // "notes.txt" is text here, whatever it looks like
+    }
+
+    /// The clipboard's text as a link, if that's all it is: "https://…", "www.…", or a bare
+    /// "example.com/path" (maybe in <…> or quotes). One word with a dot ("notes.txt", "e.g.") stays text.
+    static func link(in text: String) -> String? {
+        let s = text.trimmingCharacters(in: CharacterSet(charactersIn: "<>\"'“”‘’").union(.whitespacesAndNewlines))
+        guard let url = BrowserController.webURL(from: s) else { return nil }
+        let lower = s.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("www.") { return s }
+        let common: Set<String> = ["com", "org", "net", "edu", "gov", "io", "co", "uk", "us", "ca", "au", "de", "fr", "nl",
+                                   "eu", "info", "ac", "app", "dev", "me", "ly", "news", "blog", "jp", "in", "nz", "ie", "ch", "se"]
+        if url.path.count > 1 || common.contains(url.host?.split(separator: ".").last.map(String.init)?.lowercased() ?? "") { return s }
+        return nil
+    }
+
+    /// The open panel while it's up: choosing again brings it forward instead of opening a second one.
+    @ObservationIgnored private var openPanel: NSOpenPanel?
+
     func chooseFile() {
+        if let openPanel { openPanel.makeKeyAndOrderFront(nil); return }
         let panel = NSOpenPanel()
         // Apple Books keeps EPUBs as folders ("org.idpf.epub-folder"); they show as files here when that
         // type is known, and are opened like any EPUB.
         panel.allowedContentTypes = DocumentKind.contentTypes + [.mp3, .wav, UTType(filenameExtension: "m4a") ?? .audio, .json]
         panel.message = "Choose a document — PDF, EPUB, Word, PowerPoint, text… — or an audiobook Fenrir made earlier"
-        if panel.runModal() == .OK, let url = panel.url { open([url]) }
+        // Not runModal: a modal loop holds up the main actor, so a document already being read (its OCR,
+        // its page count) would stall until the panel closed.
+        openPanel = panel
+        panel.begin { [weak self] response in
+            guard let self, self.openPanel === panel else { return }   // closed for a drop or a paste
+            self.openPanel = nil
+            if response == .OK, let url = panel.url { self.open([url]) }
+        }
+    }
+
+    /// Something was dropped or pasted while the open panel is up: that wins, and the panel goes, so
+    /// a file picked in it afterwards isn't quietly ignored.
+    private func dismissOpenPanel() {
+        guard let panel = openPanel else { return }
+        openPanel = nil
+        panel.cancel(nil)
     }
 
     /// Read the whole file once — every page's text plus its chapters — then let the user pick pages.
@@ -377,7 +451,8 @@ final class AppModel {
     func openPDF(_ url: URL, kind: DocumentKind = .pdf) {
         guard !isExtracting, leaveReader() else { return }
         isExtracting = true
-        extractLabel = "Reading \(url.lastPathComponent)…"
+        extractLabel = "Opening…"
+        extractDone = nil; extractTotal = nil; extractUnit = "pages"
         source = .pdf
         let engine = engine
         Task {
@@ -398,7 +473,17 @@ final class AppModel {
                     var request: Engine.JSON = ["path": url.path, "cache_dir": Self.booksCacheDir.path]
                     if let rendition { request["rendition"] = rendition; request["slides"] = slides; request["format"] = label }
                     let r = try await engine.call("extract", request) { p in
-                        if let label = p["label"] as? String { Task { @MainActor in self.extractLabel = label } }
+                        let label = p["label"] as? String
+                        let done = p["done"] as? Int, total = p["total"] as? Int, unit = p["unit"] as? String
+                        let scanned = p["scanned"] as? Int ?? 0
+                        // The first scanned page: get OCR ready while the rest of the book is read.
+                        if scanned > 0 { PDFScan.warmUp() }
+                        Task { @MainActor in
+                            if let label { self.extractLabel = label }
+                            if let done, let total, total > 0 {
+                                self.extractDone = done; self.extractTotal = total; self.extractUnit = unit ?? "pages"
+                            }
+                        }
                     }
                     return Self.document(fromExtract: r, url: url)
                 }.value
@@ -446,9 +531,9 @@ final class AppModel {
         return (doc, scanned)
     }
 
-    func useText() {
+    func useText(detectLink: Bool = true) {
         // Someone pasted a link into the text box: treat it as one.
-        if BrowserController.webURL(from: pastedText) != nil { readArticle(pastedText); return }
+        if detectLink, BrowserController.webURL(from: pastedText) != nil { readArticle(pastedText); return }
         let paras = pastedText.components(separatedBy: #"\n\s*\n"#, regex: true)
             .map { $0.replacing(regex: #"\s+"#, with: " ").trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -462,8 +547,19 @@ final class AppModel {
     /// The chosen pages are read first; the rest wait while a narration is being generated.
     private func readPictures(path: String, pages: [Int]) {
         ocrPending = IndexSet(pages); ocrTotal = pages.count
+        ocrPages = IndexSet(pages); ocrStarting = false
         let queue = PDFScan.Queue(pages, first: document?.selection ?? [])
         ocrQueue = queue
+        // If no page is back after a moment and Vision's models may still be compiling (no warm-up
+        // has finished), or nothing at all is back after a long while, the ring says it's getting
+        // ready rather than look stuck. A dense page can take a second or two even when warm.
+        Task {
+            for wait in [1.2, 4.8] {
+                try? await Task.sleep(for: .seconds(wait))
+                guard ocrQueue === queue, ocrPending.count == ocrPages.count, !ocrPending.isEmpty else { return }
+                if !PDFScan.isWarm || wait > 2 { ocrStarting = true; return }
+            }
+        }
         ocrTask = Task {
             let found = await PDFScan.ocr(path: path, queue: queue, total: pages.count,
                                           holdsRest: { self.isGenerating }) { p, text, _, _ in
@@ -471,10 +567,11 @@ final class AppModel {
                 guard !Task.isCancelled, self.document?.pdfPath == path else { return }
                 if let text { self.document?.fillPage(p, clean: text.clean, all: text.all) }
                 self.ocrPending.remove(p)
+                self.ocrStarting = false
                 if self.generateWhenReady, self.canGenerate { self.generateWhenReady = false; self.generate() }
             }
             guard !Task.isCancelled, document?.pdfPath == path else { return }
-            ocrPending = []
+            ocrPending = []; ocrStarting = false
             if found.isEmpty, document?.words == 0 {
                 showToast("No readable text found — the scanned pages couldn't be read.", isError: true)
                 clearDocument()
@@ -484,19 +581,20 @@ final class AppModel {
 
     private func stopReadingPictures() {
         ocrTask?.cancel(); ocrTask = nil; ocrQueue = nil
-        ocrPending = []; ocrTotal = 0
+        ocrPending = []; ocrTotal = 0; ocrPages = []; ocrStarting = false
         if generateWhenReady, status.isReady { generateWhenReady = false }
     }
 
     private func setDocument(_ doc: SourceDocument) {
         stopReadingPictures()
+        generateWhenReady = false           // a Generate queued for the last document isn't for this one
         var doc = doc
         doc.skipsNotes = skipNotes
         document = doc
         rangesText = doc.isPDF ? doc.rangesText : ""
     }
 
-    func clearDocument() { stopReadingPictures(); document = nil; rangesText = "" }
+    func clearDocument() { stopReadingPictures(); generateWhenReady = false; document = nil; rangesText = "" }
 
     // MARK: - Choosing pages
 
@@ -723,6 +821,20 @@ final class AppModel {
         browser.load(linkText)
     }
 
+    /// File ▸ Open in Browser…: for pages behind a login (JSTOR, a library proxy), where the article
+    /// has to be got onto the screen by hand and then captured. Opens the link on the clipboard if
+    /// there is one.
+    func openBrowser() {
+        // Already open (signed in, on the article, maybe capturing): just bring it forward.
+        if browser.isOpen || isCapturing { openWindow("browser"); return }
+        if let clip = NSPasteboard.general.string(forType: .string), let link = Self.link(in: clip) {
+            linkText = BrowserController.webURL(from: link)?.absoluteString ?? link
+            openLink()
+        } else {
+            openWindow("browser")
+        }
+    }
+
     /// The browser's page only stays loaded while something is using it: the window, or a read or
     /// capture in progress.
     func parkBrowserIfUnused() {
@@ -851,10 +963,10 @@ final class AppModel {
 
     // MARK: - Generation
 
-    var canGenerate: Bool { status.isReady && document != nil && !isGenerating && !isExtracting && !waitsForOCR }
+    var canGenerate: Bool { status.isReady && document != nil && !isGenerating && !isExtracting && !isCapturing && !waitsForOCR }
     /// The voices are still coming: Generate can be pressed anyway and starts once they're in.
     var canQueueGeneration: Bool {
-        guard document != nil, !isExtracting, !isGenerating else { return false }
+        guard document != nil, !isExtracting, !isCapturing, !isGenerating else { return false }
         return status == .downloading || status == .loading || status == .starting || (status.isReady && waitsForOCR)
     }
 

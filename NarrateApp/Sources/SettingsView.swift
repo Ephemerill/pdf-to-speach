@@ -16,6 +16,7 @@ struct SettingsView: View {
         var doomed: [LibraryItem]
     }
     @State private var pendingPolicy: PolicyChange?
+    private let pronunciations = Pronunciations.shared
 
     var body: some View {
         @Bindable var model = model
@@ -23,13 +24,6 @@ struct SettingsView: View {
         let library = model.library
         Form {
             Section {
-                LabeledContent("Reading speed") {
-                    HStack(spacing: 10) {
-                        Slider(value: $model.speed, in: 0.7...2.0, step: 0.05)
-                        Text(Speed.label(Float(model.speed))).monospacedDigit().foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                }
                 Picker("File format", selection: $model.format) {
                     ForEach(model.formats, id: \.self) { Text($0.uppercased()).tag($0) }
                 }
@@ -38,9 +32,20 @@ struct SettingsView: View {
             } header: {
                 Text("New audiobooks")
             } footer: {
-                Text("The reading speed is built into the audio file. The player has its own speed control for listening faster or slower."
-                     + (model.formats.contains("m4a") ? " M4A is the smallest, about 15 MB per hour of audio." : "")
-                     + " Low power generates at about half the speed with a third of the CPU, so the Mac stays cool and quiet.")
+                Text((model.formats.contains("m4a") ? "M4A is the smallest, about 15 MB per hour of audio. " : "")
+                     + "Low power generates at about half the speed with a third of the CPU, so the Mac stays cool and quiet.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                LabeledContent("Pronunciations") {
+                    HStack(spacing: 10) {
+                        Text(pronunciationSummary).monospacedDigit().foregroundStyle(.secondary)
+                        Button("Edit…") { model.openWindow("pronunciations") }
+                    }
+                }
+            } footer: {
+                Text("Words the voices should say your way. Changes apply to the next sentence spoken. You can also right-click a word while reading.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -85,7 +90,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
         // Sized to the content with a little room; it scrolls rather than clips if a system lays
         // the form out taller.
-        .frame(width: 480, height: 560)
+        .frame(width: 480, height: 640)
         .confirmationDialog(pendingPolicy.map(policyTitle) ?? "",
                             isPresented: Binding(get: { pendingPolicy != nil }, set: { if !$0 { pendingPolicy = nil } }),
                             titleVisibility: .visible, presenting: pendingPolicy) { change in
@@ -96,6 +101,13 @@ struct SettingsView: View {
             Text("That frees \(Format.size(bytes)). The read-along text stays, so "
                  + (change.doomed.count == 1 ? "it" : "they") + " can be made again from the Library.")
         }
+    }
+
+    /// "12 words · Biblical pack on", or what's empty.
+    private var pronunciationSummary: String {
+        let n = pronunciations.entries.count
+        let words = n == 0 ? "None yet" : n == 1 ? "1 word" : "\(n.formatted()) words"
+        return pronunciations.bibleEnabled ? words + " · Biblical pack on" : words
     }
 
     // MARK: - Storage changes

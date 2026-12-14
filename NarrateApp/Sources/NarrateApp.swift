@@ -26,6 +26,8 @@ struct NarrateApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open…") { model.chooseFile() }.keyboardShortcut("o")
+                Button("Open Link or Text from Clipboard") { model.pasteFromClipboard() }
+                Button("Open in Browser…") { model.openBrowser() }.keyboardShortcut("b", modifiers: [.command, .shift])
                 Button("Library…") { model.showLibrary = true }.keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Choose Pages…") { model.openPagePicker() }.keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(model.document?.isPDF != true || model.showReader)

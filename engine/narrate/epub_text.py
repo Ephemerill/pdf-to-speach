@@ -20,6 +20,7 @@ import hashlib
 import os
 import posixpath
 import re
+import time
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
@@ -794,9 +795,11 @@ def extract(path: str, cache_dir: str, progress: Callable[[str], None] | None = 
                     hidden |= _hidden_classes(_decode(pkg.read(name)))
                 except KeyError:
                     pass
+        last_report = 0.0
         for i, name in enumerate(book.spine):
-            if progress and i % 10 == 0:
-                progress(f"Reading chapter {i + 1} of {len(book.spine)}…")
+            if progress and (time.monotonic() - last_report >= 0.1 or i == 0):
+                last_report = time.monotonic()
+                progress(f"Reading chapter {i + 1} of {len(book.spine)}…", done=i, total=len(book.spine), unit="chapters")
             mt = book.media.get(name, "")
             if mt and "html" not in mt and "xml" not in mt:
                 continue                            # an image or PDF straight in the spine
@@ -811,7 +814,7 @@ def extract(path: str, cache_dir: str, progress: Callable[[str], None] | None = 
         pkg.close()
 
     if progress:
-        progress("Finding the pages…")
+        progress("Finding the pages…", done=len(book.spine), total=len(book.spine), unit="chapters")
     doc = fitz.open(rendition)
     try:
         return _assemble(doc, units, book, title, path, rendition)

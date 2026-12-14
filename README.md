@@ -91,23 +91,29 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
 
    All of these renditions are cached with the EPUB layouts. Links to Word/PowerPoint/Excel files
    download and open too. Keynote, Pages and Numbers files need exporting first (to PDF or Office).
-2. **Text** — *Paste Text* reads what's on the clipboard (or opens a box to type into); blank lines
-   separate paragraphs.
-3. **Link** — *Paste Link* reads the link on the clipboard (or drag a link in, or type one) and Fenrir reads the article: the page loads in a
+2. **Text** — press ⌘V on the start screen: text on the clipboard becomes the document (blank lines
+   separate paragraphs). Fenrir tells a link from text by how it looks: a lone web address is a
+   link, anything else is text.
+3. **Link** — ⌘V with a link on the clipboard (or drag a link in) and Fenrir reads the article: the page loads in a
    hidden web view and a Reader-style extractor pulls out the body text — no menus, ads, share bars,
    comments, footnote markers or endnotes — plus the title and author. Links straight to a PDF or EPUB are
    downloaded to `~/Downloads` and opened like any other. If there's no article to be had (a login
-   wall, a bot check, JSTOR's page scans), the built-in browser window opens on that page instead:
+   wall, a bot check, JSTOR's page scans), the built-in browser window opens on that page instead
+   (*File ▸ Open in Browser…*, ⇧⌘B, opens it directly):
    sign in if asked (logins stick between runs), get the article on screen, then hit **Capture Page
    Text**. Capture tries, in order: page-scan images → OCR (JSTOR's viewer), the article's text,
    then scroll-and-screenshot → OCR. Running headers, page numbers and footnotes are stripped.
 4. The voice sits in the middle of the window as a living orb: each of the sixteen voices has its
-   own colours and its own way of swirling and glowing. Click the orb (or ⇧⌘V) for the grid of all
+   own colours and its own way of swirling and glowing. Click the orb to open a document, or drop one
+   anywhere on the window. While it's read in, the orb opens into a ring that fills page by page;
+   when it's done the ring closes back into the orb, which beats like a heart, and the Generate
+   button comes up. Click the voice's name (or ⇧⌘V) for the grid of all
    sixteen — hover one to hear it, click to choose. Previews are instant because samples are rendered
    once in the background and cached. Under the orb, **Read** chooses the chapters or pages and
    **Footnotes** whether page numbers, running heads, footnotes and note marks are skipped (the
    default, detected from the page layout). **Generate Audiobook** (⌘↩) starts it.
-   Reading speed, file format and update checks are in *Fenrir ▸ Settings…* (⌘,); 1× MP3 by default.
+   File format, storage and update checks are in Settings (the gear in the toolbar, or ⌘,); M4A by
+   default. Audiobooks are made at the voice's own pace; the player's speed control speeds them up.
    Only want a chapter or two as a file, not read aloud? With some pages chosen, **Save as PDF…** in
    the *Read* popover (or *File ▸ Save Pages as PDF…*, ⇧⌘S) writes just those pages as a new PDF,
    with bookmarks for the chapters in it — before narrating, or from *Export* in the reader while it runs.
@@ -136,7 +142,7 @@ builds an unsigned DMG on demand (*Actions ▸ Build ▸ Run workflow*).
    day (toggle under *Options*) and offers the update with its release notes; *Fenrir ▸ Check for
    Updates…* checks right away.
 9. **Pronunciation.** Scholarly shorthand is read in full ("pp. 12–15", "Deut 20:16–18",
-   "Henry VIII"). For a word the voice gets wrong, open *Edit ▸ Pronunciations…* (⇧⌘R) or right-click
+   "Henry VIII"). For a word the voice gets wrong, open *Edit ▸ Pronunciations…* (⇧⌘R), the Pronunciations button in Settings or in the reader's toolbar, or right-click
    it in the reader and type how it sounds ("YAH-way"). The **Biblical Pack** tab of the same window
    has a switch for about 18,000 Bible, theology and church-history pronunciations; your own words still win.
    With the pack on, a printed chapter start ("2:1") is read as "Chapter 2".
@@ -148,8 +154,8 @@ build.sh                        builds dist/Fenrir.app (Swift + embedded Python 
 NarrateApp/Sources/
   NarrateApp.swift              app entry, windows, menu commands, Finder open-with
   AppModel.swift                all state: setup, documents, generation, reader
-  HomeView.swift                setup screen: what's open, the voice stage, Read/Footnotes, Generate
-  SettingsView.swift            Settings window (reading speed, format, updates)
+  HomeView.swift                start screen: the orb (opens a file; ring while reading in), ⌘V, Read/Footnotes, Generate
+  SettingsView.swift            Settings window (format, low power, storage, updates)
   ReaderView.swift              reader screen + player bar
   ReadAlongTextView.swift       NSTextView-based read-along with word highlighting
   PagePicker.swift              the Choose Pages window (PDFKit viewer, chapters, page ranges)

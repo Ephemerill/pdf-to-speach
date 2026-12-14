@@ -4,8 +4,10 @@ import SwiftUI
 /// Every voice as a small living orb: a cloud of colour lit from a core inside it, swirling in its
 /// own way. Each voice has its own colours and its own temperament (how fast and which way it turns,
 /// how many arms its swirl has, how steady its light is, how it breathes), so a grid of orbs reads
-/// like a row of distinct characters. The orb keeps its own rhythm: it doesn't follow the pointer or
-/// react to the app, it only brightens while its own voice is speaking.
+/// like a row of distinct characters. The orb keeps its own rhythm: it doesn't follow the pointer.
+/// It brightens while its own voice is speaking, and on the home screen it takes other shapes
+/// (`OrbForm`): it opens into a ring that fills as a document is read in, and closes back into an
+/// orb with a heartbeat when it's ready to speak.
 struct VoiceOrb: View {
     let voice: Voice
     let size: CGFloat
@@ -17,11 +19,15 @@ struct VoiceOrb: View {
     var animating = true
     /// Frames a second while Narrate is in front. The player's orb is 26pt, where 30 looks the same.
     var frameRate: Double = 60
+    /// Its shape: an orb unless the home screen says otherwise. Changed inside an animation, every
+    /// part of it glides there.
+    var form = OrbForm.orb
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appActive = NSApp.isActive
     @State private var appVisible = NSApp.occlusionState.contains(.visible)
     @State private var heldAt: Double?      // the orb's own time while it's held still
     @State private var lag: Double = 0      // time spent held, so it resumes where it stopped
+    @State private var clock = OrbClock()
 
     var body: some View {
         let p = Palette.of(voice)
@@ -32,22 +38,16 @@ struct VoiceOrb: View {
             let t = (heldAt ?? ctx.date.timeIntervalSinceReferenceDate - lag).truncatingRemainder(dividingBy: 3600)
             // Breathing is part of the temperament too: slow and deep for some, quick and shallow for others.
             let breath = reduceMotion ? 0 : sin(t * p.style.breathRate * 2 * .pi + p.style.phase) * p.style.breathDepth
-            OrbSurface(palette: p, size: size, time: t, energy: active ? 1 : 0, level: level)
-                .scaleEffect(1 + breath)
+            // How fast the cloud moves, and how fast it streams round the open ring: the clock eases
+            // into a new speed and integrates it, so the swirl quickens without ever jumping.
+            let flow = clock.tick(at: ctx.date.timeIntervalSinceReferenceDate, running: heldAt == nil,
+                                  speed: 1 + (active ? 0.6 : 0) + level * 1.2, stream: form.morph > 0.5 ? 0.55 : 0)
+            OrbBody(palette: p, size: size, time: t, flow: flow.time, stream: flow.stream, breath: breath,
+                    beat: reduceMotion ? 0.35 : Heartbeat.at(t),
+                    energy: active ? 1 : 0, level: level,
+                    morph: form.morph, fill: form.fill, seek: form.seek, heart: form.heart)
         }
         .frame(width: size, height: size)
-        .overlay {   // the glass it sits in: a soft highlight top-left and a thin bright rim
-            Circle().fill(
-                RadialGradient(colors: [.white.opacity(0.16), .white.opacity(0.0)],
-                               center: UnitPoint(x: 0.33, y: 0.24), startRadius: 0, endRadius: size * 0.38))
-            Circle().strokeBorder(   // a catch of light on the top-left edge only, never an outline
-                LinearGradient(colors: [.white.opacity(0.3), .white.opacity(0.0), .white.opacity(0.0)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: max(0.75, size / 140))
-        }
-        .clipShape(Circle())
-        // Light spilling from inside onto whatever it sits on.
-        .shadow(color: p.base.opacity(active ? 0.55 : 0.28), radius: size * (active ? 0.3 : 0.16), y: size * 0.06)
-        .scaleEffect(active ? 1.06 + level * 0.06 : 1)
         .animation(.spring(duration: 0.45, bounce: 0.3), value: active)
         .animation(.easeOut(duration: 0.08), value: level)
         .accessibilityHidden(true)
@@ -63,18 +63,127 @@ struct VoiceOrb: View {
     }
 }
 
-/// The orb's body. Animatable so "speaking" and the audio level fade in and out instead of snapping.
-private struct OrbSurface: View, Animatable {
+/// The orb's own clock. Time runs faster while its voice speaks, and the cloud streams round the
+/// ring while it's open; both rates ease toward their targets and are integrated here, because
+/// multiplying a clock by a rate that changes would jump the pattern forward by the whole history.
+/// A reference type ticked from the TimelineView: it's bookkeeping, not view state.
+final class OrbClock {
+    private var last: Double?
+    private var speed = 1.0, streamRate = 0.0
+    private(set) var time = Double.random(in: 0..<600)
+    private(set) var stream = 0.0
+
+    func tick(at now: Double, running: Bool, speed target: Double, stream streamTarget: Double) -> (time: Double, stream: Double) {
+        // The same frame may be drawn more than once, or with an earlier date: count each moment once.
+        guard let last else { self.last = now; return (time, stream) }
+        guard now > last else { return (time, stream) }
+        self.last = now
+        guard running else { return (time, stream) }
+        let dt = min(now - last, 0.1)                     // after a pause, carry on rather than leap
+        let ease = 1 - exp(-dt / 0.35)
+        speed += (target - speed) * ease
+        streamRate += (streamTarget - streamRate) * (1 - exp(-dt / 0.6))
+        time = (time + dt * speed).truncatingRemainder(dividingBy: 3600)
+        stream = (stream + dt * streamRate).truncatingRemainder(dividingBy: 2 * .pi * 100)
+        return (time, stream)
+    }
+}
+
+/// The shapes the orb takes on the home screen. Every field is 0…1 and animates.
+struct OrbForm: Equatable {
+    /// 0 the orb, 1 opened into a ring with a gap at the bottom.
+    var morph = 0.0
+    /// How much of the ring is filled, clockwise from its bottom-left end.
+    var fill = 0.0
+    /// 1: busy with no way to tell how long; a glow travels the ring instead of filling it.
+    var seek = 0.0
+    /// How strongly it beats: ready to speak.
+    var heart = 0.0
+
+    static let orb = OrbForm()
+}
+
+/// A resting heartbeat: a "lub" that rises fast and falls slower, then a softer "dub" just after, about
+/// 52 times a minute. Smooth all the way round, so the orb swells rather than twitches.
+enum Heartbeat {
+    static let period = 1.15
+
+    static func at(_ time: Double) -> Double {
+        var x = time.truncatingRemainder(dividingBy: period)
+        if x < 0 { x += period }
+        func bump(_ at: Double, rise: Double, fall: Double) -> Double {
+            let d = x - at, w = d < 0 ? rise : fall
+            return exp(-(d * d) / (w * w))
+        }
+        return min(1, bump(0.12, rise: 0.04, fall: 0.11) + 0.6 * bump(0.37, rise: 0.045, fall: 0.14))
+    }
+}
+
+/// The orb's body and the glass it sits in, redrawn every frame. Animatable, so speaking, the audio
+/// level and every part of its form fade and glide instead of snapping.
+private struct OrbBody: View, Animatable {
     let palette: Palette
     let size: CGFloat
     let time: Double
+    let flow: Double        // the orb's own clock (see OrbClock)
+    let stream: Double
+    let breath: Double
+    let beat: Double        // where the heartbeat is right now, 0…1
     var energy: Double
     var level: Double
+    var morph: Double
+    var fill: Double
+    var seek: Double
+    var heart: Double
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(energy, level) }
-        set { energy = newValue.first; level = newValue.second }
+    var animatableData: AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>>> {
+        get { AnimatablePair(AnimatablePair(energy, level), AnimatablePair(AnimatablePair(morph, fill), AnimatablePair(seek, heart))) }
+        set {
+            energy = newValue.first.first; level = newValue.first.second
+            morph = newValue.second.first.first; fill = newValue.second.first.second
+            seek = newValue.second.second.first; heart = newValue.second.second.second
+        }
     }
+
+    var body: some View {
+        let pulse = beat * heart
+        let glass = max(0, 1 - morph * 2.5)         // the glass is gone before the middle opens far
+        OrbSurface(palette: palette, size: size, time: time, flow: flow, stream: stream, energy: energy, level: level,
+                   beat: pulse, morph: morph, fill: fill, seek: seek)
+            .scaleEffect(1 + breath)
+            .frame(width: size, height: size)
+            .overlay {   // the glass it sits in: a soft highlight top-left and a thin bright rim
+                ZStack {
+                    Circle().fill(
+                        RadialGradient(colors: [.white.opacity(0.16), .white.opacity(0.0)],
+                                       center: UnitPoint(x: 0.33, y: 0.24), startRadius: 0, endRadius: size * 0.38))
+                    Circle().strokeBorder(   // a catch of light on the top-left edge only, never an outline
+                        LinearGradient(colors: [.white.opacity(0.3), .white.opacity(0.0), .white.opacity(0.0)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: max(0.75, size / 140))
+                }
+                .opacity(glass)
+            }
+            .clipShape(Circle())
+            // Light spilling from inside onto whatever it sits on; each heartbeat pushes it out further.
+            .shadow(color: palette.base.opacity(0.28 + 0.27 * energy + 0.3 * pulse),
+                    radius: size * (0.16 + 0.14 * energy + 0.12 * pulse), y: size * 0.06 * (1 - morph))
+            .scaleEffect((1 + energy * (0.06 + level * 0.06)) * (1 + 0.032 * pulse) * (1 + 0.05 * morph))
+    }
+}
+
+/// The swirling cloud itself.
+private struct OrbSurface: View {
+    let palette: Palette
+    let size: CGFloat
+    let time: Double
+    let flow: Double
+    let stream: Double
+    let energy: Double
+    let level: Double
+    let beat: Double
+    let morph: Double
+    let fill: Double
+    let seek: Double
 
     var body: some View {
         if OrbShader.available {
@@ -87,19 +196,31 @@ private struct OrbSurface: View, Animatable {
                     .float4(s.spin, s.twist, s.arms, s.grain),
                     .float4(s.warp, s.pulse, s.glow, s.phase),
                     .float4(s.flicker, s.wander, s.haze, 0),
-                    .float4(energy, level, 0, 0)))
+                    .float4(energy, level, beat, flow),
+                    .float4(morph, fill, seek, stream)))
         } else {
-            // No compiled shader in the bundle (a build without Metal): a mesh gradient stand-in.
-            MeshGradient(width: 3, height: 3, points: [
-                [0, 0], [0.5, 0], [1, 0],
-                [0, 0.5], [Float(0.5 + 0.15 * sin(time * 0.4 + palette.style.phase)), Float(0.45 + 0.15 * cos(time * 0.3))], [1, 0.5],
-                [0, 1], [0.5, 1], [1, 1]],
-                colors: [palette.light, palette.cloud, palette.light,
-                         palette.base, palette.cloud, palette.base,
-                         palette.deep, palette.base, palette.deep])
-                .frame(width: size, height: size)
-                .saturation(1 + energy * 0.25 + level * 0.3)
-                .brightness(energy * 0.05 + level * 0.12)
+            // No compiled shader in the bundle (a build without Metal): a mesh gradient stand-in, and
+            // a plain arc for the ring.
+            ZStack {
+                MeshGradient(width: 3, height: 3, points: [
+                    [0, 0], [0.5, 0], [1, 0],
+                    [0, 0.5], [Float(0.5 + 0.15 * sin(time * 0.4 + palette.style.phase)), Float(0.45 + 0.15 * cos(time * 0.3))], [1, 0.5],
+                    [0, 1], [0.5, 1], [1, 1]],
+                    colors: [palette.light, palette.cloud, palette.light,
+                             palette.base, palette.cloud, palette.base,
+                             palette.deep, palette.base, palette.deep])
+                    .saturation(1 + energy * 0.25 + level * 0.3)
+                    .brightness(energy * 0.05 + level * 0.12 + beat * 0.08)
+                    .clipShape(Circle())
+                    .opacity(1 - morph)
+                let gap = 0.085
+                Circle().trim(from: gap, to: 1 - gap).stroke(palette.deep.opacity(0.35), style: StrokeStyle(lineWidth: size * 0.15, lineCap: .round))
+                    .rotationEffect(.degrees(90)).padding(size * 0.1).opacity(morph)
+                Circle().trim(from: gap, to: gap + (1 - 2 * gap) * (seek > 0.5 ? 1 : fill))
+                    .stroke(palette.base, style: StrokeStyle(lineWidth: size * 0.15, lineCap: .round))
+                    .rotationEffect(.degrees(90)).padding(size * 0.1).opacity(morph * (seek > 0.5 ? 0.5 + 0.5 * sin(time * 3) : 1))
+            }
+            .frame(width: size, height: size)
         }
     }
 }

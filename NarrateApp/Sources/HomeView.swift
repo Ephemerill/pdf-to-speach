@@ -1,34 +1,39 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The setup screen, built around the chosen voice: what's open sits at the top, the voice's orb in
-/// the middle is the button that starts the audiobook, and the two choices that matter (what to read,
-/// footnotes) sit under it. Everything rarely touched lives in Settings (⌘,).
+/// The start screen is the voice's orb and little else. Drop a file anywhere on the window, click
+/// the orb to choose one, or press ⌘V to read the link or text on the clipboard. While it's read in,
+/// the orb opens into a ring that fills page by page; once it's ready it closes back into an orb with
+/// a heartbeat, and the Generate button comes up under it. The voice's name opens the voice picker.
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @State private var isDropTargeted = false
+    @State private var window: NSWindow?
 
     var body: some View {
         GeometryReader { geo in
             let compact = geo.size.height < 720
             VStack(spacing: 0) {
-                SourceSlot(isDropTargeted: isDropTargeted)
-                    .padding(.horizontal, 24).padding(.top, 16)
-                Spacer(minLength: compact ? 12 : 24)
-                // Voice, what to read, and the button that starts it stay together as one group.
-                VStack(spacing: 0) {
-                    VoiceStage(orbSize: compact ? 128 : 168)
-                    StartBar()
-                        .padding(.horizontal, 24).padding(.top, 28)
-                    SaveCaption()
-                        .padding(.horizontal, 24).padding(.top, 10)
-                }
-                Spacer(minLength: compact ? 12 : 24)
+                // The document's name sits in a band of its own, so the orb never moves when it comes and goes.
+                Color.clear.frame(height: 84)
+                Spacer(minLength: 0)
+                VoiceStage(orbSize: compact ? 136 : 172, isDropTargeted: isDropTargeted)
+                Spacer(minLength: 0)
             }
             .padding(.bottom, 16)
             .frame(width: geo.size.width, height: geo.size.height)
         }
+        .overlay(alignment: .top) {
+            if let doc = model.document {
+                DocumentHeader(doc: doc, isDropTargeted: isDropTargeted)
+                    .padding(.horizontal, 24).padding(.top, 16)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: -10)),
+                                            removal: .opacity.combined(with: .scale(scale: 0.97, anchor: .top))))
+            }
+        }
         .background(.background)
+        .background(WindowAccessor(window: $window))
+        .background(PasteKey(window: window) { model.pasteFromClipboard() })
         .dropDestination(for: URL.self) { urls, _ in
             model.open(urls); return true
         } isTargeted: { isDropTargeted = $0 }
@@ -40,11 +45,15 @@ struct HomeView: View {
                 Button { model.showLibrary = true } label: { Label("Library", systemImage: "books.vertical") }
                     .help("Audiobooks you've made (⇧⌘L)")
             }
+            ToolbarItem(placement: .primaryAction) {
+                SettingsLink { Label("Settings", systemImage: "gearshape") }
+                    .help("Settings (⌘,)")
+            }
         }
         // While the Library is up, its own copy of the toast shows instead.
         .overlay(alignment: .bottom) { ToastView(toast: model.showLibrary ? nil : model.toast).padding(.bottom, 20) }
         .sheet(isPresented: .constant(isSetupSheetShown)) { SetupSheet() }
-        .animation(.snappy, value: model.document == nil)
+        .animation(.smooth(duration: 0.45), value: model.document == nil)
     }
 
     private var isSetupSheetShown: Bool {
@@ -53,100 +62,54 @@ struct HomeView: View {
     }
 }
 
-// MARK: - What's open
+/// ⌘V in the home window reads the clipboard, unless a text field is taking the paste.
+private struct PasteKey: NSViewRepresentable {
+    let window: NSWindow?
+    let paste: () -> Void
 
-/// The top of the screen: a drop target with three ways in when nothing is open, the document once it is.
-private struct SourceSlot: View {
-    @Environment(AppModel.self) private var model
-    let isDropTargeted: Bool
-    @State private var entry: AppModel.Source?     // .link / .text: typing one in by hand
+    final class Coordinator {
+        var monitor: Any?
+        weak var window: NSWindow?
+        var paste: () -> Void = {}
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
 
-    var body: some View {
-        Group {
-            if let doc = model.document {
-                DocumentHeader(doc: doc, isDropTargeted: isDropTargeted)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            } else if model.isExtracting {
-                busy(model.extractLabel, "Big files take a moment.")
-            } else if entry == .link || model.isCapturing {
-                LinkEntry { entry = nil }
-            } else if entry == .text {
-                TextEntry { entry = nil }
-            } else {
-                emptyState
-            }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// The V key: by its letter, or by its place on the keyboard when the layout isn't Latin (as the
+    /// menus do: ⌘V is still Paste on a Russian keyboard).
+    private static func isV(_ event: NSEvent) -> Bool {
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if chars == "v" { return true }
+        return event.keyCode == 9 && !chars.allSatisfy(\.isASCII)     // kVK_ANSI_V
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let c = context.coordinator
+        c.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak c] event in
+            guard let c, let w = c.window, event.window === w, w.attachedSheet == nil,
+                  event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+                  Self.isV(event),
+                  !(w.firstResponder is NSText)          // a text field or the field editor pastes as usual
+            else { return event }
+            c.paste()
+            return nil
         }
-        .onChange(of: model.document == nil) { _, empty in if !empty { entry = nil } }
+        return NSView()
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "doc.richtext")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-            VStack(spacing: 4) {
-                Text("Drop a document or link here").font(.title3.weight(.semibold))
-                if model.library.items.isEmpty {
-                    Text("or an audiobook Fenrir made, to pick up where you left off")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    // "Library" is a link that opens it.
-                    Text("or pick up where you left off in the [Library](narrate://library)")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .environment(\.openURL, OpenURLAction { _ in model.showLibrary = true; return .handled })
-                }
-            }
-            HStack(spacing: 8) {
-                Button { model.chooseFile() } label: { Label("Open File…", systemImage: "folder") }
-                    .buttonStyle(.borderedProminent)
-                    .help("PDF, EPUB, Word, PowerPoint, Excel, RTF, text, Markdown, Kindle (DRM-free), web pages and pictures (⌘O)")
-                Button { pasteLink() } label: { Label("Paste Link", systemImage: "link") }
-                    .help("Reads the link on the clipboard, or lets you type one in")
-                Button { pasteText() } label: { Label("Paste Text", systemImage: "doc.on.clipboard") }
-                    .help("Reads the text on the clipboard, or lets you type some in")
-            }
-            .controlSize(.large)
-            .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 26)
-        .background(dropFill, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary.opacity(0.16))
-        )
-        .animation(.easeOut(duration: 0.15), value: isDropTargeted)
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.window = window
+        context.coordinator.paste = paste
     }
 
-    private var dropFill: Color { isDropTargeted ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.025) }
-
-    private func busy(_ title: String, _ detail: String) -> some View {
-        VStack(spacing: 10) {
-            ProgressView().controlSize(.regular)
-            Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
-            Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 30).padding(.horizontal, 20)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    /// The clipboard holds a link: read it straight away. Otherwise open the field to type one.
-    private func pasteLink() {
-        let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if BrowserController.webURL(from: clip) != nil { model.linkText = clip; model.readArticle(clip) }
-        else { entry = .link }
-    }
-
-    /// The clipboard holds text: use it as the document. Otherwise open the editor.
-    private func pasteText() {
-        let clip = NSPasteboard.general.string(forType: .string) ?? ""
-        if clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { entry = .text; return }
-        model.pastedText = clip
-        model.useText()
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        if let m = coordinator.monitor { NSEvent.removeMonitor(m) }
+        coordinator.monitor = nil
     }
 }
+
+// MARK: - What's open
 
 /// What's open: name, how much will be read and for how long, and a way to close it.
 private struct DocumentHeader: View {
@@ -195,8 +158,14 @@ private struct DocumentHeader: View {
         }
         let reading = model.ocrPending.count
         if reading > 0 {
-            parts.append("reading \(reading) scanned page\(reading == 1 ? "" : "s")…")
-            if doc.words > 0 { parts.append("about \(Format.duration(minutes * 60)) so far") }
+            let pages = "\(reading) scanned page\(reading == 1 ? "" : "s")"
+            if model.ocrStarting {
+                // Vision's first read loads its models: up to a minute after a restart, then quick.
+                parts.append("scans may take a minute the first time")
+            } else {
+                parts.append("reading \(pages)…")
+                if doc.words > 0 { parts.append("about \(Format.duration(minutes * 60)) so far") }
+            }
         } else {
             parts.append(doc.words == 0 ? "nothing to read" : "about \(Format.duration(minutes * 60))")
         }
@@ -204,169 +173,404 @@ private struct DocumentHeader: View {
     }
 }
 
-/// Typing a link in by hand, and the way into the built-in browser for pages behind a login.
-private struct LinkEntry: View {
-    @Environment(AppModel.self) private var model
-    let close: () -> Void
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        @Bindable var model = model
-        let hasLink = BrowserController.webURL(from: model.linkText) != nil
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Read a web page").font(.headline)
-                Spacer()
-                Button("Cancel", action: close).buttonStyle(.link).disabled(model.isCapturing)
-            }
-            HStack(spacing: 8) {
-                TextField("Link", text: $model.linkText, prompt: Text("https://…"))
-                    .textFieldStyle(.roundedBorder).labelsHidden()
-                    .focused($focused)
-                    .onSubmit { model.readArticle() }
-                    // Pasting a whole link into the empty field is the whole gesture.
-                    .onChange(of: model.linkText) { old, new in
-                        if old.isEmpty, new.count > 12, BrowserController.webURL(from: new) != nil, !model.isCapturing { model.readArticle() }
-                    }
-                Button {
-                    model.readArticle()
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.isCapturing { ProgressView().controlSize(.small) }
-                        Text(model.isCapturing ? model.captureLabel : "Read Article")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!hasLink || model.isCapturing)
-            }
-            Text("Fenrir pulls out just the article. Behind a login (JSTOR, a library proxy)? Open it in the browser, sign in, get the article on screen, then Capture Page Text.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Open in Browser…") { model.openLink() }.disabled(!hasLink || model.isCapturing)
-                Button("Capture Page Text") { model.capturePage() }.disabled(!model.browser.isOpen || model.isCapturing)
-            }
-            .controlSize(.small)
-        }
-        .padding(16)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-        .onAppear { focused = true }
-    }
-}
-
-/// Typing or editing text by hand.
-private struct TextEntry: View {
-    @Environment(AppModel.self) private var model
-    let close: () -> Void
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        @Bindable var model = model
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Read some text").font(.headline)
-                Spacer()
-                Button("Cancel", action: close).buttonStyle(.link)
-            }
-            TextEditor(text: $model.pastedText)
-                .font(.body)
-                .focused($focused)
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .frame(height: 140)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
-                .overlay(alignment: .topLeading) {
-                    if model.pastedText.isEmpty {
-                        Text("Type or paste an article, notes, a chapter. Blank lines separate paragraphs.")
-                            .foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.top, 7).allowsHitTesting(false)
-                    }
-                }
-            HStack {
-                Spacer()
-                Button("Use This Text") { model.useText() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(16)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-        .onAppear { focused = true }
-    }
-}
-
 // MARK: - The voice stage
 
-/// The chosen voice at the centre: its orb (click it to change voice), its name, and the two choices
-/// about the document under it.
+/// What the home screen is doing, as the orb shows it.
+private enum Stage: Equatable {
+    case idle        // nothing open: the orb, breathing
+    case working     // a document is being read in: the ring, filling
+    case ready       // read in: the orb again, with a heartbeat
+    case busy        // generating (or waiting to): the orb, quietly
+}
+
+/// How far along reading something in is, for the ring.
+private struct Intake: Equatable {
+    var done = 0, total = 0
+    var unit = "pages"
+    var label = ""
+    /// How full the ring is, when that isn't simply done of total (scanned pages count up on their
+    /// own while the ring keeps filling for the whole book).
+    var progress: Double?
+    /// Busy, but nothing has moved for a while: a glow travels the ring so it doesn't look stuck.
+    var waiting = false
+    var fraction: Double? {
+        if let progress { return min(1, max(0, progress)) }
+        return total > 0 ? min(1, max(0, Double(done) / Double(total))) : nil
+    }
+    /// How much of the ring's light travels instead of filling: all of it with no count to show.
+    var seek: Double { fraction == nil ? 1 : waiting ? 0.4 : 0 }
+}
+
+extension AppModel {
+    /// A file, a link or scanned pages are still being read in.
+    fileprivate var isTakingIn: Bool { isExtracting || isCapturing || isWaitingForEngine || (document != nil && waitsForOCR) }
+
+    fileprivate var stage: Stage {
+        if isTakingIn { return .working }
+        if isGenerating || generateWhenReady { return document == nil ? .idle : .busy }
+        return document == nil ? .idle : .ready
+    }
+
+    fileprivate var intake: Intake {
+        // A new file being read comes first: the last one's scanned pages may still be going on.
+        if isExtracting {
+            if let done = extractDone, let total = extractTotal {
+                // Past the last page, the engine is looking for the chapters.
+                let finding = extractLabel.hasPrefix("Finding chapters") || extractLabel.hasPrefix("Looking for chapters")
+                return Intake(done: done, total: total, unit: extractUnit, label: finding ? "Finding chapters" : "")
+            }
+            return Intake(label: extractLabel)
+        }
+        if let doc = document, waitsForOCR {
+            // Count the scanned pages being waited for (the chosen ones), so the count moves page by
+            // page; the ring goes on filling for the whole book, text pages included.
+            let chosen = ocrPages.intersection(doc.selection), left = ocrPending.intersection(doc.selection)
+            let noun = doc.pagedNoun == "slides" ? "scanned slide" : "scanned page"
+            // Over the whole book, as the reading before it was, so choosing other pages can't pull it back.
+            let fill = doc.pages > 0 ? Double(doc.pages - ocrPending.count) / Double(doc.pages) : nil
+            return Intake(done: chosen.count - left.count, total: chosen.count,
+                          unit: noun + (chosen.count == 1 ? "" : "s"),
+                          label: ocrStarting ? "Preparing to read scans" : "Reading scanned pages",
+                          progress: fill, waiting: ocrStarting)
+        }
+        if isCapturing { return Intake(label: captureLabel) }
+        if isWaitingForEngine { return Intake(label: "Getting ready…") }
+        return Intake()
+    }
+}
+
+/// The chosen voice at the centre: its orb (click it to open a document), its name (click it to
+/// change voice), what to read, and the button that starts the audiobook. Everything keeps its place
+/// as things come and go, so nothing jumps while the orb changes shape.
 private struct VoiceStage: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let orbSize: CGFloat
-    @State private var hoveringName = false   // the button's own feedback; the orb itself never reacts
+    let isDropTargeted: Bool
+
+    @State private var form = OrbForm.orb
+    @State private var shown: Stage = .idle       // the stage the orb has settled into (lags `model.stage` mid-sequence)
+    @State private var startShown = false         // the Generate button, once the orb has closed
+    @State private var gulps = 0                  // each one: something was just taken in
+    @State private var sequence = 0               // a newer change cancels an older one's remaining steps
+    @State private var hoveringName = false
+    @State private var ringIntake = Intake()      // what the ring says; holds the final count while it closes
 
     var body: some View {
         @Bindable var model = model
         let voice = Voice.named(model.voiceID)
+        let stage = model.stage
+        let intake = model.intake
         VStack(spacing: 0) {
-            Button { model.showVoicePicker.toggle() } label: {
-                VStack(spacing: 18) {
-                    let playing = model.samplePlayer.playingID == voice.id
-                    VoiceOrb(voice: voice, size: orbSize, active: playing, level: playing ? model.samplePlayer.level : 0)
-                        .frame(width: orbSize + 24, height: orbSize + 24)
-                        .id(voice.id)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    HStack(spacing: 6) {
-                        Text(voice.name).font(.system(size: 24, weight: .semibold)).tracking(-0.2)
-                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(hoveringName ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 3)
-                    .background(Color.primary.opacity(hoveringName ? 0.07 : 0), in: Capsule())
-                    .contentTransition(.opacity)
-                    .animation(.easeOut(duration: 0.15), value: hoveringName)
+            orb(voice, intake: intake)
+                .zIndex(1)
+            nameButton(voice)
+                .padding(.top, 14)
+                .popover(isPresented: $model.showVoicePicker, arrowEdge: .bottom) {
+                    VoicePicker(selected: model.voiceID, onChoose: { id in
+                        withAnimation(.smooth(duration: 0.4)) { model.voiceID = id }
+                    }) { model.showVoicePicker = false }
                 }
-                .contentShape(Rectangle())
+            choices
+                .frame(height: 64)
+                .padding(.top, 8)
+            VStack(spacing: 10) {
+                StartBar(shown: startShown)
+                    .padding(.horizontal, 24)
+                    .opacity(startShown ? 1 : 0)
+                    .blur(radius: startShown ? 0 : 6)
+                    .offset(y: startShown ? 0 : 14)
+                    .scaleEffect(startShown ? 1 : 0.97)
+                    .allowsHitTesting(startShown)
+                    .accessibilityHidden(!startShown)
+                // The first launch's voice download (and its Try Again), whatever is open.
+                if model.status == .downloading, !model.generateWhenReady {
+                    VoicesDownloadStatus()
+                        .frame(maxWidth: 380)
+                        .padding(.horizontal, 24)
+                        .transition(.opacity)
+                }
             }
-            .buttonStyle(OrbButtonStyle())
-            .onHover { hoveringName = $0 }
-            .help("Change the voice (⇧⌘V)")
-            .accessibilityLabel("Voice: \(voice.name). Change voice")
-            .popover(isPresented: $model.showVoicePicker, arrowEdge: .bottom) {
-                VoicePicker(selected: model.voiceID, onChoose: { id in
-                    withAnimation(.smooth(duration: 0.4)) { model.voiceID = id }
-                }) { model.showVoicePicker = false }
-            }
+            .frame(height: 72, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.smooth(duration: 0.4), value: voice.id)
+        .onChange(of: stage, initial: true) { old, new in move(from: old == new ? nil : old, to: new) }
+        // Only while still reading in: once it's done, the ring finishes and closes on its own.
+        .onChange(of: intake, initial: true) { _, now in
+            if stage == .working { ringIntake = now }
+        }
+        .onChange(of: intake.fraction) { _, f in
+            guard let f, stage == .working, shown == .working else { return }
+            withAnimation(reduceMotion ? .linear(duration: 0.2) : .smooth(duration: 0.55)) { form.fill = max(form.fill, f) }
+        }
+        // Another file dropped while the ring is still up (the last one's scans still being read):
+        // a new start, so the ring drains back to the new file's progress instead of staying full.
+        .onChange(of: model.isExtracting) { _, extracting in
+            guard extracting, stage == .working, shown == .working else { return }
+            if !reduceMotion { gulps += 1 }
+            withAnimation(.smooth(duration: 0.45)) { form.fill = intake.fraction ?? 0; form.seek = intake.seek }
+        }
+        .onChange(of: intake.seek) { _, seek in
+            guard stage == .working, shown == .working else { return }
+            withAnimation(.easeInOut(duration: 0.7)) { form.seek = seek }
+        }
+        .onChange(of: model.document.map(\.identity)) { old, new in
+            // Text pasted over text: nothing was read in, but it's a new thing all the same.
+            if old != nil, new != nil, old != new, shown == .ready, !reduceMotion { gulps += 1 }
+        }
+    }
 
+    // MARK: The orb
+
+    private func orb(_ voice: Voice, intake: Intake) -> some View {
+        let playing = model.samplePlayer.playingID == voice.id
+        let working = shown == .working
+        // While something is read in (or made) the orb shows progress; it's no button then.
+        let opens = !working && !model.isTakingIn && !model.isGenerating
+        return Button {
+            guard opens else { return }
+            model.chooseFile()
+        } label: {
+            ZStack {
+                // A halo that gathers behind the orb while a file hovers over the window.
+                Circle()
+                    .fill(RadialGradient(colors: [Palette.of(voice).base.opacity(0.32), .clear],
+                                         center: .center, startRadius: orbSize * 0.3, endRadius: orbSize * 0.95))
+                    .frame(width: orbSize * 2, height: orbSize * 2)
+                    .opacity(isDropTargeted ? 1 : 0)
+                    .scaleEffect(isDropTargeted ? 1 : 0.7)
+                    .allowsHitTesting(false)
+                VoiceOrb(voice: voice, size: orbSize, active: playing || isDropTargeted,
+                         level: playing ? model.samplePlayer.level : 0, form: form)
+                    .id(voice.id)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                RingLabel(intake: ringIntake, size: orbSize)
+                    .opacity(working ? 1 : 0)
+                    .blur(radius: working ? 0 : 5)
+                    .scaleEffect(working ? 1 : 0.9)
+                    .animation(working ? .smooth(duration: 0.5).delay(0.3) : .smooth(duration: 0.25), value: working)
+            }
+            .frame(width: orbSize + 40, height: orbSize + 40)
+            .contentShape(Circle().inset(by: 20))
+            .keyframeAnimator(initialValue: Gulp(), trigger: gulps) { content, g in
+                content.scaleEffect(g.scale).brightness(g.light)
+            } keyframes: { _ in
+                // Draws in, swells as it takes the thing in, and settles.
+                KeyframeTrack(\.scale) {
+                    CubicKeyframe(0.9, duration: 0.16)
+                    SpringKeyframe(1.07, duration: 0.3, spring: .snappy)
+                    SpringKeyframe(1.0, duration: 0.7, spring: Spring(duration: 0.7, bounce: 0.35))
+                }
+                KeyframeTrack(\.light) {
+                    CubicKeyframe(-0.04, duration: 0.16)
+                    CubicKeyframe(0.12, duration: 0.2)
+                    CubicKeyframe(0, duration: 0.7)
+                }
+            }
+        }
+        .buttonStyle(OrbButtonStyle(gives: opens))
+        .animation(.spring(duration: 0.5, bounce: 0.25), value: isDropTargeted)
+        .pointerStyle(opens ? .link : nil)
+        .help(opens ? "Open a document (⌘O), or drop one anywhere" : "")
+        .accessibilityLabel(working ? "Reading in" : "Open a document")
+        .accessibilityValue(working ? (ringIntake.fraction.map { "\(Int($0 * 100)) percent" } ?? "") : "")
+    }
+
+    // MARK: The name
+
+    private func nameButton(_ voice: Voice) -> some View {
+        Button { model.showVoicePicker.toggle() } label: {
+            HStack(spacing: 6) {
+                Text(voice.name).font(.system(size: 24, weight: .semibold)).tracking(-0.2)
+                    .contentTransition(.opacity)
+                Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(hoveringName ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                    .offset(y: hoveringName ? 1.5 : 0)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .background(Color.primary.opacity(hoveringName ? 0.07 : 0), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(NameButtonStyle())
+        .onHover { hoveringName = $0 }
+        .animation(.easeOut(duration: 0.15), value: hoveringName)
+        .help("Change the voice (⇧⌘V)")
+        .accessibilityLabel("Voice: \(voice.name). Change voice")
+    }
+
+    // MARK: Under the name
+
+    /// The two choices about a PDF, or a word on how to start.
+    @ViewBuilder private var choices: some View {
+        ZStack(alignment: .top) {
             if let doc = model.document, doc.isPDF {
                 HStack(spacing: 10) {
                     PagesChip(doc: doc)
                     FootnotesChip(doc: doc)
                 }
-                .padding(.top, 24)
-                .transition(.opacity)
-            }
-
-            if model.status == .downloading, !model.generateWhenReady {
-                VoicesDownloadStatus()
-                    .frame(maxWidth: 380)
-                    .padding(.top, 18)
+                .padding(.top, 10)
+                .transition(.opacity.combined(with: .offset(y: 6)))
+            } else if model.document == nil, shown == .idle {
+                Text("Drop a document anywhere, or press ⌘V to paste a link or text")
+                    .font(.callout).foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24).padding(.top, 6)
+                    .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity)
-        .animation(.smooth(duration: 0.4), value: voice.id)
+        .animation(.smooth(duration: 0.4), value: model.document?.isPDF)
+        .animation(.smooth(duration: 0.4), value: shown)
+    }
+
+    // MARK: Changing shape
+
+    /// The orb's choreography between stages. Each step waits for the one before it to land, and a
+    /// newer change cancels whatever is left of an older one.
+    private func move(from old: Stage?, to new: Stage) {
+        sequence += 1
+        let mine = sequence
+        func still() -> Bool { mine == sequence }
+        let slow = reduceMotion
+
+        guard let old else {      // first appearance: just be in that state
+            var f = OrbForm.orb
+            if new == .working { f.morph = 1; f.fill = model.intake.fraction ?? 0; f.seek = model.intake.seek }
+            if new == .ready { f.heart = 1 }
+            form = f; shown = new; startShown = new == .ready || new == .busy
+            return
+        }
+
+        switch new {
+        case .working:
+            // Take it in, then open up into the ring and start filling.
+            if old != .working, !slow { gulps += 1 }
+            shown = .working
+            ringIntake = model.intake
+            withAnimation(.smooth(duration: 0.25)) { startShown = false; form.heart = 0 }
+            // The ring starts empty. If the last one is still closing, it drains rather than blinks.
+            withAnimation(.smooth(duration: 0.3)) {
+                form.fill = 0
+                form.seek = model.intake.seek
+            }
+            withAnimation(slow ? .easeInOut(duration: 0.35) : .spring(duration: 0.9, bounce: 0.22).delay(0.18)) {
+                form.morph = 1
+                if let f = model.intake.fraction { form.fill = f }
+            }
+
+        case .ready:
+            if old == .working || shown == .working {
+                // Finish the ring, close it back into the orb, then let it beat and offer the button.
+                if ringIntake.total > 0 { ringIntake.done = ringIntake.total; ringIntake.label = "" }
+                withAnimation(.smooth(duration: slow ? 0.2 : 0.4), completionCriteria: .logicallyComplete) {
+                    form.fill = 1; form.seek = 0
+                } completion: {
+                    guard still() else { return }
+                    shown = .ready
+                    withAnimation(slow ? .easeInOut(duration: 0.35) : .spring(duration: 1.0, bounce: 0.3),
+                                  completionCriteria: .logicallyComplete) {
+                        form.morph = 0
+                    } completion: {
+                        guard still() else { return }
+                        withAnimation(.easeInOut(duration: 1.1)) { form.heart = 1 }
+                    }
+                    // The button comes up as the ring closes, not after.
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(slow ? 0 : 450))
+                        guard still() else { return }
+                        withAnimation(.spring(duration: 0.6, bounce: 0.2)) { startShown = true }
+                    }
+                }
+            } else {
+                // Text pasted, or generating cancelled: no ring to close.
+                if old == .idle, !slow { gulps += 1 }
+                shown = .ready
+                withAnimation(.smooth(duration: 0.4)) { form = OrbForm.orb }
+                withAnimation(.easeInOut(duration: 1.1).delay(old == .idle ? 0.5 : 0)) { form.heart = 1 }
+                withAnimation(.spring(duration: 0.6, bounce: 0.2).delay(old == .idle ? 0.25 : 0)) { startShown = true }
+            }
+
+        case .busy:
+            // Speaking has begun: the heartbeat has done its job.
+            shown = .busy
+            withAnimation(.smooth(duration: 0.5)) { form = OrbForm.orb; startShown = true }
+
+        case .idle:
+            shown = .idle
+            withAnimation(slow ? .easeInOut(duration: 0.3) : .spring(duration: 0.8, bounce: 0.2)) {
+                form = OrbForm.orb
+                startShown = false
+            }
+        }
     }
 }
 
+/// The orb's intake: a dip, a swell and a flash of light.
+private struct Gulp {
+    var scale = 1.0
+    var light = 0.0
+}
+
+/// "Reading / 34 of 120 / pages" in the middle of the ring; a few words when there's no count.
+private struct RingLabel: View {
+    let intake: Intake
+    let size: CGFloat
+
+    var body: some View {
+        VStack(spacing: 1) {
+            if intake.total > 0 {
+                Text(intake.label.isEmpty ? "Reading" : intake.label)
+                    .font(.system(size: size * 0.078, weight: .medium)).foregroundStyle(.secondary)
+                    .contentTransition(.opacity)
+                    .animation(.easeOut(duration: 0.25), value: intake.label)
+                Text("\(intake.done) of \(intake.total)")
+                    .font(.system(size: size * 0.125, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(intake.done)))
+                    .animation(.smooth(duration: 0.2), value: intake.done)
+                Text(intake.unit).font(.system(size: size * 0.078, weight: .medium)).foregroundStyle(.secondary)
+            } else {
+                Text(intake.label.isEmpty ? "Opening…" : intake.label)
+                    .font(.system(size: size * 0.08, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .contentTransition(.opacity)
+                    .animation(.easeOut(duration: 0.25), value: intake.label)
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+        .frame(width: size * 0.6)
+        .allowsHitTesting(false)
+    }
+}
+
+/// The orb gives a little when pressed: only the orb, never the name under it.
 private struct OrbButtonStyle: ButtonStyle {
+    let gives: Bool
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && gives ? 0.96 : 1)
+            .animation(.spring(duration: 0.3, bounce: 0.45), value: configuration.isPressed)
     }
 }
 
-/// The bottom of the screen: the start button, which turns into progress (and Cancel) once pressed.
+/// The name dims a touch when pressed, and nothing else moves.
+private struct NameButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// Under the orb: the start button, which turns into progress (and Cancel) once pressed.
 private struct StartBar: View {
     @Environment(AppModel.self) private var model
+    /// Hidden until the document is read in; hidden, ⌘↩ mustn't press it either.
+    let shown: Bool
 
     var body: some View {
         Group {
@@ -383,6 +587,7 @@ private struct StartBar: View {
                         Button("Cancel", role: .cancel) { model.cancelGeneration() }
                     }
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.generateWhenReady, model.canQueueGeneration {
                 progressCard {
                     ProgressView(value: queueFraction).progressViewStyle(.linear)
@@ -392,6 +597,7 @@ private struct StartBar: View {
                         Button("Cancel", role: .cancel) { model.generateWhenReady = false }
                     }
                 }
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else {
                 Button { model.generate() } label: {
                     Label("Generate Audiobook", systemImage: "waveform")
@@ -401,8 +607,9 @@ private struct StartBar: View {
                 }
                 .prominentGlassButton().controlSize(.large)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!canStart)
+                .disabled(!canStart || !shown)
                 .help(help)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
         .animation(.snappy, value: model.isGenerating)
@@ -592,19 +799,6 @@ private struct FootnotesChip: View {
         guard model.skipNotes else { return "Everything on the page is read, notes included." }
         return doc.skippedWords > 0 ? "Leaving out \(doc.skippedWords.formatted()) words of notes, page numbers and running heads."
                                     : "Nothing to leave out on these pages."
-    }
-}
-
-// MARK: - Bottom line
-
-/// The way to the options that almost never change.
-private struct SaveCaption: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        SettingsLink { Text("Settings…") }
-            .buttonStyle(.link)
-            .font(.caption)
     }
 }
 
@@ -821,4 +1015,9 @@ struct SetupSheet: View {
         .frame(width: 420)
         .interactiveDismissDisabled()
     }
+}
+
+private extension SourceDocument {
+    /// Tells one opened document from the next (OCR filling in pages doesn't make it another).
+    var identity: String { "\(name)|\(path ?? link ?? "")|\(pages)" }
 }

@@ -43,6 +43,12 @@ struct ReaderView: View {
                     Label("Search", systemImage: "magnifyingglass")
                 }
                     .help("Search this book, by words or by meaning (⌘F)")
+                Button { model.openWindow("pronunciations") } label: {
+                    Label("Pronunciations", systemImage: "character.bubble")
+                }
+                    .help(model.isGenerating
+                          ? "Pronunciations: words the voice should say your way. Changes apply from the next sentence it makes (⇧⌘R)"
+                          : "Pronunciations: words the voice should say your way. Audio already made keeps the old reading until it's made again (⇧⌘R)")
                 let done = model.narration != nil
                 let waiting = "Available once the audiobook is finished"
                 Button { model.airDrop() } label: { Label("AirDrop", systemImage: "iphone.and.arrow.forward") }
