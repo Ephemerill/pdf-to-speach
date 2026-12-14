@@ -6,6 +6,46 @@
     <description>Updates for Narrate</description>
     <language>en</language>
     <item>
+      <title>Fenrir 2.8</title>
+      <pubDate>Mon, 14 Dec 2026 06:36:04 GMT</pubDate>
+      <sparkle:version>19</sparkle:version>
+      <sparkle:shortVersionString>2.8</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h3>A new start page</h3>
+<ul>
+<li>The page is now just your narrator&#x27;s orb. <b>Click the orb</b> to open a file, or <b>drop a file anywhere</b> on the window. <b>Click the voice name</b> to choose another voice.</li>
+<li><b>⌘V</b> opens whatever you copied. A web address opens as a link and anything else as text, so the old Paste Link and Paste Text boxes are gone. For pages behind a login, such as JSTOR, use <i>File ▸ Open in Browser…</i> (⇧⌘B).</li>
+<li>While a file is read, the orb opens into a ring that fills page by page. When the book is ready it closes back into the orb, which beats softly until you press Generate.</li>
+<li>Settings is a button next to Library. Reading speed is no longer a setting: change it while you listen.</li>
+</ul>
+<h3>Scanned pages</h3>
+<ul>
+<li>The first scanned page after installing or updating Fenrir used to stall for up to a minute while macOS set up text recognition. Fenrir now does that setup in the background soon after it opens.</li>
+<li>The ring counts scanned pages as they are read. If the setup is still running, it says so.</li>
+</ul>
+<h3>Chapters</h3>
+<ul>
+<li>A new chapter finder for books without bookmarks. It reads the contents pages, numbered headings (Chapter 1, Psalm 1, Act and Scene) and larger headings, and checks them against each other.</li>
+<li>Parts, books of the Bible and acts hold their chapters. Prefaces, notes and indexes no longer swallow the chapters after them.</li>
+<li>Pages that belong to no chapter, such as a cover or praise pages, get their own rows, so unticking every chapter really leaves them out.</li>
+</ul>
+<h3>Generating</h3>
+<ul>
+<li>A ring shows how much is done. Click it to see the time left and which parts of the book are finished.</li>
+<li><b>Low power</b> (in that popover and in Settings) generates at about half the speed for a third of the CPU, so the Mac stays cool and quiet.</li>
+<li>Generating at full speed uses about 30% less CPU.</li>
+</ul>
+<h3>Also</h3>
+<ul>
+<li>Pronunciations has its own row in Settings and a button in the reader&#x27;s toolbar.</li>
+<li>A web page opened with Paste Link is closed once its text is read, so its scripts don&#x27;t keep running in the background.</li>
+<li>The voice orbs no longer jump while a voice sample plays.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/Ephemerill/pdf-to-speach/releases/download/v2.8/Fenrir.zip" type="application/octet-stream" sparkle:edSignature="G6Y4Smws3KwDZC5i+EUzgJtMX6XiYPXnecLB9UTTycxo9xpJSkmsN2lXmgR8MGu+hkmp4L6IOfu4XImn+LNDCw==" length="171817610" />
+    </item>
+    <item>
       <title>Fenrir 2.7.9</title>
       <pubDate>Sun, 13 Dec 2026 03:15:13 GMT</pubDate>
       <sparkle:version>18</sparkle:version>
